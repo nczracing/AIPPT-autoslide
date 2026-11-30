@@ -19,8 +19,12 @@ logger = logging.getLogger("autoslide")
 class AIClient:
     """AI客户端封装"""
 
+    # 整套大纲是一次非流式请求（max_tokens 最高 8192），服务端生成完成前不返回任何字节，
+    # 读超时过短（旧值 30s）会让页数较多的 PPT 反复超时失败
+    DEFAULT_TIMEOUT = 120.0
+
     def __init__(self, config: Optional[dict] = None, max_retries: Optional[int] = None,
-                 timeout: float = 30.0):
+                 timeout: float = DEFAULT_TIMEOUT):
         """
         config:      覆盖已保存的 AI 配置（如设置页"测试连接"用界面上尚未保存的值）。
         max_retries: 覆盖默认重试次数；测试连接传 0，避免界面等待过久。
@@ -195,8 +199,20 @@ class AIClient:
                 return self._extract_json(response)
             except Exception as e:
                 last_error = e
-                # 若 JSON mode 报错则回退普通模式再试；若普通模式也失败则抛出
+                # 仅"模型不支持 JSON mode / 返回内容无法解析"值得回退普通模式；
+                # 鉴权失败、模型不存在、已重试仍超时/限流等换模式也不会好，直接抛出避免白等一轮
+                if self._is_fatal(e):
+                    break
         raise RuntimeError(f"JSON生成失败: {last_error}")
+
+    @classmethod
+    def _is_fatal(cls, exc: Exception) -> bool:
+        """换请求模式重试也无意义的错误（chat() 会把原异常包在 __cause__ 里）。"""
+        cause = exc.__cause__ or exc
+        status = getattr(cause, "status_code", None)
+        if isinstance(status, int) and status in (401, 403, 404):
+            return True
+        return cls._is_retryable(cause)  # 临时性故障已在 _with_retry 中耗尽重试
 
     def _extract_json(self, text: str) -> dict:
         """从响应中提取JSON（多层容错，兼容LLM生成的坏JSON）"""

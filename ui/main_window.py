@@ -39,7 +39,8 @@ class MainWindow(QMainWindow):
                 thread = self.generator.thread
                 if thread is not None and thread.isRunning():
                     logger = logging.getLogger('autoslide')
-                    logger.info("关闭窗口，等待生成线程结束...")
+                    logger.info("关闭窗口，通知生成线程取消并等待结束...")
+                    thread.cancel()  # 先礼后兵：插图阶段会立即停止派发新任务
                     thread.wait(5000)  # 等待线程自然结束
                     if thread.isRunning():
                         logger.warning("生成线程未能在5秒内退出，强制终止")

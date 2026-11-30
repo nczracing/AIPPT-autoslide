@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextEdit, QSpinBox, QComboBox, QProgressBar, QFileDialog, QMessageBox
-from PyQt6.QtCore import QThread, pyqtSignal, QTimer, QTime
+from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextEdit, QSpinBox, QComboBox, QProgressBar, QFileDialog, QMessageBox
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from settings_module import get_settings
 from core.outline_generator import OutlineGenerator
 from core.image_generator import ImageGenerator
 from core.pptx_builder import PPTXBuilder
 from core.doc_parser import parse_reference_file
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -310,7 +311,7 @@ class GeneratorWidget(QWidget):
         layout.addWidget(self.time_label)
 
         # 计时器
-        self._start_msec = 0
+        self._start_time = 0.0  # time.monotonic()：不受系统改时/跨午夜影响
         self._eta_seconds = -1.0
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
@@ -407,7 +408,7 @@ class GeneratorWidget(QWidget):
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(STAGE_OUTLINE_START)
-        self._start_msec = QTime.currentTime().msecsSinceStartOfDay()
+        self._start_time = time.monotonic()
         self._eta_seconds = -1.0
         self._update_time_label()
         self._elapsed_timer.start()
@@ -474,10 +475,9 @@ class GeneratorWidget(QWidget):
         防御：若计时起点未初始化（信号竞态或直接调用），以当前时刻兜底，
         避免时间标签持续空白。
         """
-        if not self._start_msec:
-            self._start_msec = QTime.currentTime().msecsSinceStartOfDay()
-        now = QTime.currentTime().msecsSinceStartOfDay()
-        elapsed = max(0, (now - self._start_msec) / 1000.0)
+        if not self._start_time:
+            self._start_time = time.monotonic()
+        elapsed = max(0.0, time.monotonic() - self._start_time)
         text = f'已用时 {self._fmt_duration(elapsed)}'
         if self._eta_seconds >= 0:
             text += f' · 预计剩余约 {self._fmt_duration(self._eta_seconds)}'
@@ -512,15 +512,41 @@ class GeneratorWidget(QWidget):
         if not self.current_presentation:
             QMessageBox.warning(self, '提示', '请先生成 PPT！')
             return
-        file_path, _ = QFileDialog.getSaveFileName(self, '保存 PPTX', '', 'PowerPoint (*.pptx)')
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, '保存 PPTX', self._default_export_path(), 'PowerPoint (*.pptx)'
+        )
         if not file_path:
             return
+        if not file_path.lower().endswith('.pptx'):
+            file_path += '.pptx'  # 用户手输文件名时可能不带扩展名
+        self._last_export_dir = str(Path(file_path).parent)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             builder = PPTXBuilder()
             builder.build(self.current_presentation, file_path)
-            QMessageBox.information(self, '成功', f'已保存到: {file_path}')
+        except PermissionError:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, '导出错误', f'无法写入文件，可能正在被 PowerPoint 打开：\n{file_path}')
+            return
         except Exception as e:
+            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, '导出错误', str(e))
+            return
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, '成功', f'已保存到: {file_path}')
+
+    _INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+
+    def _default_export_path(self) -> str:
+        """导出对话框的默认路径：上次导出目录（或文档目录）+ 以主题命名的文件名。"""
+        title = ''
+        if self.current_presentation is not None:
+            title = getattr(self.current_presentation, 'title', '') or ''
+        name = self._INVALID_FILENAME_CHARS.sub('_', title).strip(' ._')[:60] or 'AutoSlide'
+        folder = getattr(self, '_last_export_dir', '') or str(Path.home() / 'Documents')
+        if not Path(folder).is_dir():
+            folder = str(Path.home())
+        return str(Path(folder) / f'{name}.pptx')
 
     def show_preview(self):
         if self.current_presentation:

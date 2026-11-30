@@ -1,4 +1,4 @@
-# AutoSlide - AI自动化PPT制作系统
+﻿# AutoSlide - AI自动化PPT制作系统
 
 ![Python 3.13+](https://img.shields.io/badge/python-3.13+-blue.svg)
 ![PyQt6](https://img.shields.io/badge/PyQt-6.5+-green.svg)
@@ -179,7 +179,7 @@ configs/settings.json
 
 ```bash
 # 运行全套回归测试
-python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退/并发与取消/Key 加密/界面流程/设置页测试连接，无需 Key，13 项）
+python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退/并发与取消/Key 加密/界面流程/设置页测试连接，无需 Key，14 项）
 python -m ruff check .          # 静态检查（配置见 ruff.toml，需 requirements-dev.txt）
 python tests/_test_layout.py    # 布局验证（12场景）
 python tests/_test_export.py    # 导出验证（5项）

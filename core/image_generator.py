@@ -245,7 +245,7 @@ class ImageGenerator:
                     chain.append(sz)
             for attempt, sz in enumerate(chain):
                 try:
-                    result = self._request_image(image_prompt, model, provider, sz)
+                    result = self._request_image_with_backoff(image_prompt, model, provider, sz)
                 except Exception as e:
                     status = getattr(e, "status_code", None)
                     if status in (401, 403):
@@ -253,7 +253,11 @@ class ImageGenerator:
                         logger.warning("图像 API 鉴权失败(%s)，本次会话停用 AI 出图: %s", status, e)
                         self.client = None
                         return None
-                    # 尺寸被拒(400)/限流/瞬时错误：换下一个候选尺寸继续
+                    if self._is_transient(e):
+                        # 限流/服务端故障已退避重试仍失败：换尺寸无济于事，直接走本地兜底
+                        logger.warning("尺寸 %s 退避重试后仍失败，放弃 AI 出图: %s", sz, e)
+                        return None
+                    # 尺寸被拒(400)等确定性错误：换下一个候选尺寸继续
                     logger.warning("尺寸 %s 请求失败，尝试下一候选: %s", sz, e)
                     continue
                 if result:
@@ -279,6 +283,30 @@ class ImageGenerator:
             path.write_bytes(base64.b64decode(raw))
             logger.info("AI 插图生成成功(b64): %s", path.name)
         return str(path)
+
+    # 限流/服务端瞬时错误：对同一尺寸退避重试（并发出图时 429 较常见，立刻换尺寸只会继续撞限流）。
+    # 超时不重试（单次已等待 120s）；400 等确定性错误交给上层换尺寸。
+    TRANSIENT_RETRIES = 2
+    TRANSIENT_BASE_DELAY = 2.0
+
+    @staticmethod
+    def _is_transient(exc: Exception) -> bool:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return status == 429 or status >= 500
+        return type(exc).__name__ in ("RateLimitError", "InternalServerError", "APIConnectionError")
+
+    def _request_image_with_backoff(self, image_prompt, model, provider, size):
+        delay = self.TRANSIENT_BASE_DELAY
+        for attempt in range(self.TRANSIENT_RETRIES + 1):
+            try:
+                return self._request_image(image_prompt, model, provider, size)
+            except Exception as e:
+                if attempt >= self.TRANSIENT_RETRIES or not self._is_transient(e):
+                    raise
+                logger.warning("图像请求瞬时失败（第%d次），%.1fs 后重试: %s", attempt + 1, delay, e)
+                time.sleep(delay)
+                delay *= 2
 
     def _request_image(self, image_prompt, model, provider, size):
         """单次图像请求：成功返回本地路径，失败返回 None。"""

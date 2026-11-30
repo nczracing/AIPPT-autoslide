@@ -72,6 +72,54 @@ def test_retry():
         raise AssertionError("应抛出")
 
 
+def test_generate_json_fallback_policy():
+    """JSON mode 不被支持(400)才回退普通模式；鉴权失败/已耗尽重试的超时不再白等第二轮。"""
+    assert AIClient.DEFAULT_TIMEOUT >= 90, "整套大纲是长耗时非流式请求，超时不能过短"
+
+    def make(errors):
+        c = _bare_client()
+        calls = []
+
+        def fake_chat(messages, **kw):
+            calls.append(kw.get("response_format"))
+            err = errors[len(calls) - 1] if len(calls) <= len(errors) else None
+            if err is not None:
+                try:  # 与 chat() 一致：原异常包在 RuntimeError.__cause__ 中
+                    raise err
+                except Exception as e:
+                    raise RuntimeError(f"AI调用失败: {e}") from e
+            return '{"slides": []}'
+
+        c.chat = fake_chat
+        return c, calls
+
+    c, calls = make([_HttpErr(401)])
+    try:
+        c.generate_json("p")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("401 应抛出")
+    assert len(calls) == 1, f"401 不应回退再试: {calls}"
+
+    class APITimeoutError(Exception):
+        pass
+
+    c, calls = make([APITimeoutError("timeout")])
+    try:
+        c.generate_json("p")
+    except RuntimeError:
+        pass
+    assert len(calls) == 1, "已重试耗尽的超时不应再回退一轮"
+
+    c, calls = make([_HttpErr(400)])
+    assert c.generate_json("p") == {"slides": []}
+    assert calls == [{"type": "json_object"}, None], "400(不支持 JSON mode) 应回退普通模式"
+
+    c, calls = make([ValueError("AI返回内容为空")])
+    assert c.generate_json("p") == {"slides": []} and len(calls) == 2, "内容问题应回退重试"
+
+
 def test_markdown():
     out = _clean_markdown("## 标题\n使用 snake_case_name 与 *斜体* 和 **粗体**\n- 项目\n> 引用")
     assert "snake_case_name" in out, out
@@ -152,6 +200,29 @@ def test_image_fallback_chain():
     with tempfile.TemporaryDirectory() as d:
         assert ig._generate_ai("a cat", Path(d), "s1", layout="top") is None
     assert len(images.sizes) == 1 and ig.client is None, "401 不应再试其他尺寸，并应停用客户端"
+
+    # 429 限流：先对同一尺寸退避重试，成功即返回，而不是立刻换尺寸继续撞限流
+    ImageGenerator.TRANSIENT_BASE_DELAY = 0.0
+
+    def rate_limited_twice(n):
+        if n <= 2:
+            raise _HttpErr(429)
+        return _Resp(png)
+
+    ig, images = make(rate_limited_twice)
+    with tempfile.TemporaryDirectory() as d:
+        path = ig._generate_ai("a cat", Path(d), "s1", layout="top")
+        assert path and Path(path).exists()
+    assert images.sizes == [images.sizes[0]] * 3, f"限流应原尺寸重试: {images.sizes}"
+
+    # 持续 429：退避重试用尽后直接放弃（换尺寸无意义），返回 None 交给 Pillow 兜底
+    def always_429(n):
+        raise _HttpErr(429)
+
+    ig, images = make(always_429)
+    with tempfile.TemporaryDirectory() as d:
+        assert ig._generate_ai("a cat", Path(d), "s1", layout="top") is None
+    assert images.sizes == [images.sizes[0]] * (ImageGenerator.TRANSIENT_RETRIES + 1), images.sizes
 
 
 def _make_minimal_pdf(path: Path, lines):
@@ -323,6 +394,28 @@ def test_generator_widget_flow():
     assert widget.progress_label.text() == "已取消生成"
     assert widget.current_presentation is None, "取消后不应产出结果"
     assert widget.cancel_btn.isHidden() and widget.generate_btn.isEnabled()
+
+    # 导出：默认文件名取自标题并去掉非法字符；手输无扩展名时自动补 .pptx；记住上次目录
+    widget.current_presentation = Presentation(title='a/b:c?*')
+    assert Path(widget._default_export_path()).name == "a_b_c.pptx", widget._default_export_path()
+    built = []
+
+    class FakeBuilder:
+        def build(self, pres, path):
+            built.append(path)
+            Path(path).write_bytes(b"x")
+
+    with tempfile.TemporaryDirectory() as d:
+        orig = (gw.PPTXBuilder, gw.QFileDialog.getSaveFileName, gw.QMessageBox.information)
+        gw.PPTXBuilder = FakeBuilder
+        gw.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(Path(d) / "out"), ""))
+        gw.QMessageBox.information = staticmethod(lambda *a, **k: None)
+        try:
+            widget.export_pptx()
+            assert built == [str(Path(d) / "out.pptx")] and (Path(d) / "out.pptx").exists(), built
+            assert Path(widget._default_export_path()).parent == Path(d)
+        finally:
+            gw.PPTXBuilder, gw.QFileDialog.getSaveFileName, gw.QMessageBox.information = orig
     widget.deleteLater()
 
 
