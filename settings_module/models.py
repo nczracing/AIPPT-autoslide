@@ -60,6 +60,7 @@ class Presentation:
                     "layout": s.layout,
                     "image_prompt": s.image_prompt,
                     "image_path": s.image_path,
+                    "image_layout": s.image_layout,
                 }
                 for s in self.slides
             ],

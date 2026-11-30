@@ -20,11 +20,13 @@ wheels/
 .installed.cfg
 *.egg
 
-# PyInstaller
-*.spec
-build/
-dist/
+# PyInstaller（spec 是构建配置，需要入库）
 *.manifest
+!AutoSlide.spec
+
+# 构建产物（体积大，改用 GitHub Releases 分发）
+/AutoSlide.exe
+installer/*.exe
 
 # 虚拟环境
 venv/
@@ -38,7 +40,8 @@ ENV/
 *.swo
 *~
 
-# 配置文件（包含敏感信息）
+# 配置文件（包含敏感信息：API Key）。模板见 configs/settings.example.json
+configs/settings.json
 config/settings.json
 
 # 日志
@@ -47,6 +50,15 @@ logs/
 
 # 含硬编码凭据的一次性脚本（禁提交，防 GitHub push protection 拦截）
 _create_issue*.py
+
+# 个人本地工具/自动化流水线产物
+.watch/
+.harness-memory/
+
+# 测试与验证产物
+tests/test_output/
+_anim_test.png
+_anim_verify.pptx
 
 # 临时文件
 *.tmp

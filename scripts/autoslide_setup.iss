@@ -47,7 +47,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; 关键修复：onedir 模式必须递归打包整个 dist\AutoSlide\ 目录（含 _internal 依赖）。
 ; 旧版只复制单个 exe（onefile 时代的写法），会导致安装后缺少依赖而无法启动。
 ; 路径用 __DIR__ 相对定位，项目迁移无需改动本行。
-Source: "{#ProjectRoot}dist\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Excludes：运行时日志（logs\）属于用户数据，不随安装包分发
+Source: "{#ProjectRoot}dist\{#MyAppName}\*"; DestDir: "{app}"; Excludes: "logs\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

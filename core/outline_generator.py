@@ -4,6 +4,7 @@
 调用AI生成PPT大纲
 """
 import logging
+import random
 
 from settings_module import get_settings, Presentation, Slide
 from core.prompt_builder import PromptBuilder
@@ -51,6 +52,10 @@ class OutlineGenerator:
 
         # 解析结果
         slides_data = result.get("slides", [])
+        if not isinstance(slides_data, list):
+            slides_data = []
+        # 过滤非 dict 的脏数据（模型偶尔夹杂字符串/null）
+        slides_data = [s for s in slides_data if isinstance(s, dict)]
         if not slides_data:
             raise ValueError("AI未返回有效的大纲内容")
 
@@ -68,20 +73,20 @@ class OutlineGenerator:
             language=language,
         )
 
-        for slide_data in slides_data:
+        for index, slide_data in enumerate(slides_data, 1):
             slide = Slide(
-                page=slide_data.get("page", 0),
-                title=slide_data.get("title", ""),
-                points=slide_data.get("points", []),
-                detail=slide_data.get("detail", ""),
-                notes=slide_data.get("notes", ""),
-                layout=slide_data.get("layout", "title_content"),
-                image_prompt=slide_data.get("image_prompt", ""),
+                page=0,  # add_slide 会按顺序重排页码
+                title=self._as_text(slide_data.get("title")),
+                points=self._as_point_list(slide_data.get("points")),
+                detail=self._as_text(slide_data.get("detail")),
+                notes=self._as_text(slide_data.get("notes")),
+                layout=self._as_text(slide_data.get("layout")) or "title_content",
+                image_prompt=self._as_text(slide_data.get("image_prompt")),
             )
             # 插图布局：优先采用 AI 按内容语义的选择，非法值回退确定性轮换
             if slide.image_prompt and slide.layout != "title_slide":
                 slide.image_layout = self._normalize_image_layout(
-                    slide_data.get("image_layout"), slide.page
+                    slide_data.get("image_layout"), index
                 )
             else:
                 slide.image_layout = "right"
@@ -106,6 +111,31 @@ class OutlineGenerator:
 
     VALID_IMAGE_LAYOUTS = ("right", "left", "top", "bottom", "fullscreen")
 
+    @staticmethod
+    def _as_text(value) -> str:
+        """把 AI 返回的任意值安全转为去首尾空白的字符串（None → ""）。"""
+        if value is None:
+            return ""
+        if isinstance(value, (list, tuple)):
+            return "\n".join(str(v).strip() for v in value if str(v).strip())
+        return str(value).strip()
+
+    @classmethod
+    def _as_point_list(cls, value) -> list:
+        """规范化要点：接受 list / 以换行分隔的字符串；过滤空项并转为字符串。"""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            value = value.splitlines()
+        if not isinstance(value, (list, tuple)):
+            return []
+        points = []
+        for item in value:
+            text = cls._as_text(item)
+            if text:
+                points.append(text)
+        return points
+
     @classmethod
     def _normalize_image_layout(cls, value, page: int = 0) -> str:
         """校验 AI 返回的插图布局；非法/缺失时按页码确定性轮换回退。
@@ -118,7 +148,6 @@ class OutlineGenerator:
             logger.warning(
                 "AI 返回非法 image_layout '%s'（第%s页），回退轮换选择", value, page
             )
-        import random
         rng = random.Random(page)
         return rng.choice(("right", "left", "top", "bottom"))
 
