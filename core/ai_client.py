@@ -19,14 +19,28 @@ logger = logging.getLogger("autoslide")
 class AIClient:
     """AI客户端封装"""
 
-    def __init__(self):
+    def __init__(self, config: Optional[dict] = None, max_retries: Optional[int] = None,
+                 timeout: float = 30.0):
+        """
+        config:      覆盖已保存的 AI 配置（如设置页"测试连接"用界面上尚未保存的值）。
+        max_retries: 覆盖默认重试次数；测试连接传 0，避免界面等待过久。
+        """
         self.settings = get_settings()
+        self._override = dict(config) if config else None
+        self._timeout = timeout
+        if max_retries is not None:
+            self.MAX_RETRIES = max_retries
         self.client: Optional[OpenAI] = None
         self._connect()
 
+    def _config(self) -> dict:
+        """当前生效的 AI 配置：显式覆盖优先，其余项取已保存值。"""
+        base = self.settings.get_ai_config()
+        return {**base, **self._override} if self._override else base
+
     def _connect(self):
         """连接到AI服务"""
-        config = self.settings.get_ai_config()
+        config = self._config()
         provider = config.get("provider", "openai")
         api_key = config.get("api_key", "")
         base_url = config.get("base_url", "")
@@ -36,7 +50,7 @@ class AIClient:
 
         try:
             # 直接传 float 总超时（秒），避免显式依赖 httpx（不同环境可能是 httpx2）
-            timeout = 30.0
+            timeout = self._timeout
 
             if provider == "openai":
                 self.client = OpenAI(
@@ -75,7 +89,7 @@ class AIClient:
         if not self.client:
             self._connect()
 
-        config = self.settings.get_ai_config()
+        config = self._config()
         model = model or config.get("model", "gpt-4o")
         temperature = temperature if temperature is not None else config.get("temperature", 0.7)
         max_tokens = max_tokens or config.get("max_tokens", 4096)

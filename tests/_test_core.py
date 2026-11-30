@@ -388,6 +388,113 @@ def test_secret_storage():
             sm.Settings._get_config_dir = orig
 
 
+def test_settings_dialog_provider_and_connection():
+    """设置页：供应商可保存/回填；测试连接用界面未保存的值、后台线程、错误可读。"""
+    import json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import settings_module.settings as sm
+
+    state = {"auth": None, "status": 200}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            state["auth"] = self.headers.get("Authorization")
+            if state["status"] != 200:
+                body = json.dumps({"error": {"message": "bad key", "type": "auth"}}).encode()
+            else:
+                body = json.dumps({
+                    "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+                    "choices": [{"index": 0, "finish_reason": "stop",
+                                 "message": {"role": "assistant", "content": "pong"}}],
+                }).encode()
+            self.send_response(state["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}/v1"
+
+    app = _qapp()
+    from PyQt6.QtWidgets import QMessageBox
+    import ui.settings_dialog as sd
+
+    shown = []
+    orig_info, orig_crit, orig_warn = QMessageBox.information, QMessageBox.critical, QMessageBox.warning
+    QMessageBox.warning = staticmethod(lambda *a, **k: shown.append(("warn", a[2])))
+    QMessageBox.information = staticmethod(lambda *a, **k: shown.append(("ok", a[2])))
+    QMessageBox.critical = staticmethod(lambda *a, **k: shown.append(("err", a[2])))
+
+    def wait_done(dlg, timeout=10):
+        end = time.time() + timeout
+        while time.time() < end and (dlg._test_thread is not None or sd._RUNNING_TESTS):
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
+
+    with tempfile.TemporaryDirectory() as d:
+        orig_dir = sm.Settings._get_config_dir
+        sm.Settings._get_config_dir = lambda self: Path(d)
+        sm.reset_settings()
+        try:
+            dlg = sd.SettingsDialog()
+            dlg.show()
+            # 预设填充：切到 DeepSeek 自动带出模型与地址
+            dlg.provider_combo.setCurrentIndex(1)
+            assert dlg.base_url_input.text() == "https://api.deepseek.com/v1"
+            assert dlg.model_input.text() == "deepseek-chat"
+            # 自定义不覆盖已有内容
+            dlg.provider_combo.setCurrentIndex(3)
+            assert dlg.base_url_input.text() == "https://api.deepseek.com/v1"
+
+            # 无 Key：不发请求
+            dlg.api_key_input.setText("")
+            dlg.test_connection()
+            assert shown and shown[-1][0] == "warn" and state["auth"] is None and dlg._test_thread is None
+            shown.clear()
+
+            # 界面值（未保存）用于测试，且按钮在测试中禁用、结束后恢复
+            dlg.base_url_input.setText(base)
+            dlg.model_input.setText("m")
+            dlg.api_key_input.setText("  sk-ui-only  ")
+            assert "sk-ui-only" not in json.dumps(sm.get_settings().get_ai_config())
+            dlg.test_connection()
+            assert not dlg.test_btn.isEnabled()
+            wait_done(dlg)
+            assert dlg.test_btn.isEnabled() and dlg.test_btn.text() == "测试连接"
+            assert shown == [("ok", "API连接正常！\n\n响应摘要:\npong")], shown
+            assert state["auth"] == "Bearer sk-ui-only", state["auth"]
+            shown.clear()
+
+            # 401：不重试、给出可读错误
+            state["status"] = 401
+            t0 = time.time()
+            dlg.test_connection()
+            wait_done(dlg)
+            assert shown and shown[0][0] == "err" and "bad key" in shown[0][1], shown
+            assert time.time() - t0 < 5, "测试连接不应重试等待"
+
+            # 保存后重新打开：供应商回填
+            dlg.save_btn.click()
+            dlg2 = sd.SettingsDialog()
+            assert dlg2.provider_combo.currentIndex() == 3
+            assert sm.get_settings().get_ai_config()["provider"] == "custom"
+            assert sm.get_settings().get_ai_config()["api_key"] == "sk-ui-only"
+        finally:
+            sm.Settings._get_config_dir = orig_dir
+            sm.reset_settings()
+            QMessageBox.information, QMessageBox.critical, QMessageBox.warning = orig_info, orig_crit, orig_warn
+            srv.shutdown()
+
+
 class _FakeAI:
     def __init__(self, payload):
         self.payload = payload
