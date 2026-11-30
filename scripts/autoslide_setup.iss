@@ -6,7 +6,7 @@
 ;       （Inno Setup 自动按脚本自身位置解析 __DIR__，与工作目录无关）
 
 #define MyAppName "AutoSlide"
-#define MyAppVersion "1.1.2"
+#define MyAppVersion "1.1.3"
 #define MyAppPublisher "NCZ Racing"
 #define MyAppExeName "AutoSlide.exe"
 ; 项目根目录 = 本脚本所在目录(scripts/)的上一级
