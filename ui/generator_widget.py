@@ -58,10 +58,13 @@ class GenerateThread(QThread):
         try:
             logger.info(f"开始生成: {self.topic}")
             self.progress.emit('正在生成内容...')
+            long_deck = self.page_count > 15
             self.progress_step.emit(
                 STAGE_OUTLINE_START,
-                '正在调用 AI 生成大纲、正文与排版方案（通常需 30~90 秒）...',
-                60.0,
+                '正在调用 AI 生成大纲、正文与排版方案（通常需 30~90 秒）...'
+                if not long_deck else
+                f'正在调用 AI 生成大纲、正文与排版方案（{self.page_count} 页较多，会分批生成，可能需要数分钟）...',
+                60.0 if not long_deck else -1.0,
             )
 
             gen = OutlineGenerator()

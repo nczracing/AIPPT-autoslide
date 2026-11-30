@@ -62,6 +62,43 @@ Output ONLY valid JSON in the following shape:
   ]
 }}"""
 
+    CONTINUE_PROMPT_TEMPLATE = """You are continuing a presentation that was only partially generated. Write ONLY the missing slides, in exactly the same JSON shape and quality standard as the earlier slides.
+
+Topic: {topic}
+Total pages in the final deck: {page_count}
+Language: {language}
+Style: {style}
+
+Slides already written (titles, in order):
+{existing_titles}
+
+{references_block}
+
+{context_block}
+
+Write slides {start_page} to {end_page} (exactly {count} slides), continuing the narrative naturally from the last written slide without repeating any existing title or content.
+{ending_hint}
+Rules (same as before):
+- Output language: if Language is "zh", write all text fields (title, points, detail, notes) in Simplified Chinese; if "en", write in English. "image_prompt" must ALWAYS be in English.
+- Every slide has: "title", "points" (3-4 short phrases), "detail" (substantive paragraph, about 80-180 字/words), "notes" (30-80 characters), "layout" ("title_content" normally, "two_content" only for comparisons), "image_layout" (one of "right"/"left"/"top"/"bottom"/"fullscreen"; vary it), "image_prompt" (vivid English illustration prompt, or "" when an illustration adds no value).
+- Keep the JSON valid: double quotes, commas between keys and array items, no trailing commas, no comments.
+
+Output ONLY valid JSON in the following shape:
+{{
+  "slides": [
+    {{
+      "page": {start_page},
+      "title": "Slide Title",
+      "points": ["Key point 1", "Key point 2", "Key point 3"],
+      "detail": "A substantive paragraph.",
+      "notes": "Delivery guidance for the speaker.",
+      "layout": "title_content",
+      "image_layout": "right",
+      "image_prompt": "English description of an illustration for this slide"
+    }}
+  ]
+}}"""
+
     CONTENT_PROMPT_TEMPLATE = """Please expand the following PPT outline into complete presentation content:
 
 Outline:
@@ -109,6 +146,48 @@ Output complete content in JSON format."""
         )
         prompt = prompt.replace("__REFERENCES_PLACEHOLDER__", ref_block)
         return prompt.replace("__CONTEXT_PLACEHOLDER__", context_block)
+
+    def build_continuation_prompt(
+        self,
+        topic: str,
+        page_count: int,
+        language: str,
+        style: str,
+        existing_titles: list,
+        start_page: int,
+        count: int,
+        references: str = "",
+        context: str = "",
+    ) -> str:
+        """构建"续写缺失页"Prompt：页数多时首轮输出会被截断，按批补齐剩余页。"""
+        end_page = start_page + count - 1
+        if end_page >= page_count:
+            ending_hint = ("These are the final slides of the deck: finish with a Summary slide "
+                           "and a closing Thanks slide (the Thanks slide needs no illustration).")
+        else:
+            ending_hint = ("More slides will follow after these, so do NOT write the Summary or "
+                           "Thanks slide yet.")
+        titles = "\n".join(f"{i}. {t or '(untitled)'}" for i, t in enumerate(existing_titles, 1))
+        # 与首轮一致用占位符承载用户原文，避免 .format() 解析其中的花括号
+        prompt = self.CONTINUE_PROMPT_TEMPLATE.format(
+            topic="__TOPIC__",
+            page_count=page_count,
+            language=language,
+            style=style,
+            existing_titles="__TITLES__",
+            references_block="__REFERENCES_PLACEHOLDER__",
+            context_block="__CONTEXT_PLACEHOLDER__",
+            start_page=start_page,
+            end_page=end_page,
+            count=count,
+            ending_hint=ending_hint,
+        )
+        return (
+            prompt.replace("__TOPIC__", topic)
+            .replace("__TITLES__", titles)
+            .replace("__REFERENCES_PLACEHOLDER__", self._build_references_block(references))
+            .replace("__CONTEXT_PLACEHOLDER__", self._build_context_block(context))
+        )
 
     @staticmethod
     def _build_references_block(references: str) -> str:

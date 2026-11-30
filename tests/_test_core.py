@@ -39,6 +39,25 @@ def test_extract_json():
     else:
         raise AssertionError("空内容应抛 ValueError")
 
+    # 输出被 max_tokens 截断：保留已完整的页，丢弃被截断的那页（以前整体解析失败）
+    def titles(text):
+        return [s["title"] for s in c._extract_json(text)["slides"]]
+
+    cut_in_string = '{"slides": [{"title":"封面","points":["a"]},{"title":"第二页","detail":"被截断的正'
+    assert titles(cut_in_string) == ["封面"]
+    cut_after_nested = ('```json\n{"slides": [{"title":"A","points":["a"]},'
+                        '{"title":"B","points":["b","c"],"detail":"d"},{"title":"C","points":["x"]')
+    assert titles(cut_after_nested) == ["A", "B"], "嵌套数组已闭合但页本身未闭合时，不应保留半页"
+    assert titles('[{"title":"A"},{"title":"B"},{"title":"C","points":["x"') == ["A", "B"]
+    assert titles('{"slides": [{"title":"A {x} ]"},{"title":"B","note":"cut') == ["A {x} ]"], "字符串内的括号不算"
+    assert titles('{"slides": [{"title":"A"}, {"title":"B"}, ') == ["A", "B"]  # 停在逗号之后
+    try:
+        c._extract_json('{"slides": [{"title":"A')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("一页都没写完整时仍应报错")
+
 
 class _HttpErr(Exception):
     def __init__(self, status):
@@ -656,6 +675,65 @@ class _FakeAI:
 
     def generate_json(self, prompt, **kw):
         return self.payload
+
+
+class _ScriptedAI:
+    """按调用顺序返回预设响应，并记录收到的 prompt。"""
+    def __init__(self, *responses):
+        self.responses, self.prompts = list(responses), []
+
+    def generate_json(self, prompt, **kw):
+        self.prompts.append(prompt)
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def _slides(start, end):
+    return {"slides": [{"title": f"页{i}", "points": [f"要点{i}"], "detail": "d",
+                        "image_prompt": "p"} for i in range(start, end + 1)]}
+
+
+def test_outline_continuation():
+    """页数多时首轮被截断：按批续写补齐，续写 prompt 带已有标题且只在最后一批要求结尾页。"""
+    from core.prompt_builder import PromptBuilder
+
+    def make(ai):
+        gen = OutlineGenerator.__new__(OutlineGenerator)
+        gen.prompt_builder = PromptBuilder()
+        gen.ai_client = ai
+        return gen
+
+    # 首轮只回 4 页，目标 25 页 → 续写 10 页(5-14) + 最后一批 11 页(15-25，避免留下 1 页零头、缺结尾页)
+    ai = _ScriptedAI(_slides(1, 4), _slides(5, 14), _slides(15, 25))
+    pres = make(ai).generate("主题{含花括号}", page_count=25, context="材料{x}")
+    assert [s.title for s in pres.slides] == [f"页{i}" for i in range(1, 26)], len(pres.slides)
+    assert [s.page for s in pres.slides] == list(range(1, 26))
+    assert len(ai.prompts) == 3
+    p2, p3 = ai.prompts[1], ai.prompts[2]
+    assert "页1\n" in p2 and "页4" in p2 and "slides 5 to 14" in p2 and "do NOT write the Summary" in p2
+    assert "主题{含花括号}" in p2 and "材料{x}" in p2, "用户原文里的花括号不能破坏 prompt"
+    assert "slides 15 to 25" in p3 and "finish with a Summary slide" in p3 and "页14" in p3
+
+    # 重复标题被过滤；续写全是重复则停止，不死循环
+    ai = _ScriptedAI(_slides(1, 5), _slides(1, 5))
+    pres = make(ai).generate("主题", page_count=12)
+    assert len(pres.slides) == 5 and len(ai.prompts) == 2
+
+    # 续写失败：保留已有页面而不是整体失败
+    ai = _ScriptedAI(_slides(1, 6), RuntimeError("AI调用失败: boom"))
+    pres = make(ai).generate("主题", page_count=12)
+    assert len(pres.slides) == 6
+
+    # 页数达标 / 仅差 1 页：不续写
+    ai = _ScriptedAI(_slides(1, 9))
+    assert len(make(ai).generate("主题", page_count=10).slides) == 9 and len(ai.prompts) == 1
+
+    # 参考文献页追加在补齐之后
+    ai = _ScriptedAI(_slides(1, 3), _slides(4, 6))
+    pres = make(ai).generate("主题", page_count=6, references="文献A")
+    assert [s.layout for s in pres.slides][-1] == "references" and len(pres.slides) == 7
 
 
 def test_outline_normalization():

@@ -237,8 +237,11 @@ class AIClient:
             if end > start:
                 text = text[start : end + 1]
 
-        # 3. 逐层尝试解析
+        # 3. 逐层尝试解析（最后一层：输出被 max_tokens 截断时，保留已完整的部分）
         candidates = [text, self._repair_json(text)]
+        recovered = self._recover_truncated_json(text)
+        if recovered:
+            candidates += [recovered, self._repair_json(recovered)]
 
         for cand in candidates:
             if not cand:
@@ -264,6 +267,43 @@ class AIClient:
                 pass
 
         raise ValueError(f"无法解析AI返回的JSON: {original[:300]}...")
+
+    @staticmethod
+    def _recover_truncated_json(text: str) -> str:
+        """输出被 max_tokens 截断时的恢复：保留最后一个"完整的最外层元素"，补齐括号。
+
+        页数较多时整套大纲可能超出输出上限，JSON 在某页中间被截断；与其整体失败，
+        不如保留已完整的页（缺页由上层续写补齐）。无法恢复返回空串。
+        """
+        stack = []          # 当前未闭合的 { [
+        in_string = False
+        escape = False
+        best = None         # (剩余栈深度, 位置, 栈快照)：栈最浅的最后一个闭合点
+        for i, ch in enumerate(text):
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]":
+                if not stack:
+                    return ""
+                stack.pop()
+                if best is None or len(stack) <= best[0]:
+                    best = (len(stack), i, list(stack))
+        if best is None or not best[2]:
+            return ""  # 没有闭合点，或本来就是完整 JSON（无需补齐）
+        _, pos, open_stack = best
+        head = text[: pos + 1].rstrip().rstrip(",")
+        closers = "".join("}" if o == "{" else "]" for o in reversed(open_stack))
+        return head + closers
 
     def _repair_json(self, text: str) -> str:
         """修复LLM生成坏JSON的常见问题：注释、尾逗号、缺失逗号"""
