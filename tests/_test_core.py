@@ -201,6 +201,60 @@ def test_preview_escaping_and_thumbnails():
     w.deleteLater()
 
 
+def test_main_window_small_screen_status_and_theme():
+    """主窗口：1080p@150% 的 690px 可用高度下不再被写死的最小尺寸撑出屏幕；
+    状态栏随 Key 配置变化；切换主题后预览按新配色重绘且保持当前页。"""
+    import settings_module.settings as sm
+    from PyQt6.QtCore import Qt
+
+    app = _qapp()
+    with tempfile.TemporaryDirectory() as d:
+        orig_dir = sm.Settings._get_config_dir
+        sm.Settings._get_config_dir = lambda self: Path(d)
+        sm.reset_settings()
+        try:
+            from ui.main_window import MainWindow
+            from settings_module import Presentation, Slide
+            w = MainWindow()
+            w.setWindowState(Qt.WindowState.WindowNoState)
+            w.resize(1280, 690)
+            w.show()
+            app.processEvents()
+
+            assert w.minimumSizeHint().height() < 400, "最小高度应由布局决定，不能写死 800"
+            assert w.height() == 690, w.height()
+            sc = w.generator_scroll
+            assert sc.x() + sc.width() <= w.preview.x(), "左侧表单与预览不应重叠"
+            # 表单高于视口时可以滚动到「生成」按钮
+            bar = sc.verticalScrollBar()
+            assert bar.maximum() > 0, "690px 高度下表单应出现滚动条"
+            bar.setValue(bar.maximum())
+            app.processEvents()
+            assert not w.generator.generate_btn.visibleRegion().isEmpty(), "滚动后必须能点到生成按钮"
+
+            assert "请先在「设置」中配置 API Key" in w.statusBar().currentMessage()
+            sm.get_settings().save_ai_config({"api_key": "k"})
+            w.refresh_status()
+            assert w.statusBar().currentMessage() == "就绪"
+
+            p = Presentation(title="t")
+            p.add_slide(Slide(page=0, title="A", points=["x"]))
+            p.add_slide(Slide(page=0, title="B", points=["y"]))
+            w.preview.update_preview(p)
+            w.preview.thumbnail_list.setCurrentRow(1)
+            app.processEvents()
+            before = w.preview.main_preview.toHtml()
+            w.toggle_theme()
+            app.processEvents()
+            assert w.preview.thumbnail_list.currentRow() == 1, "切换主题不应跳回第一页"
+            assert w.preview.main_preview.toHtml() != before, "预览应按新主题重绘"
+            w.toggle_theme()  # 复原，避免影响后续测试
+            w.deleteLater()
+        finally:
+            sm.Settings._get_config_dir = orig_dir
+            sm.reset_settings()
+
+
 def test_markdown():
     out = _clean_markdown("## 标题\n使用 snake_case_name 与 *斜体* 和 **粗体**\n- 项目\n> 引用")
     assert "snake_case_name" in out, out

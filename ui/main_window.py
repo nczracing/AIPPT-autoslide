@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 import logging
-from PyQt6.QtWidgets import QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QMessageBox, QApplication
-from PyQt6.QtCore import QEvent
+from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+                             QMessageBox, QApplication, QScrollArea, QFrame)
+from PyQt6.QtCore import Qt, QEvent
 from settings_module import get_settings
 from ui.settings_dialog import SettingsDialog
 from ui.generator_widget import GeneratorWidget
@@ -14,9 +15,34 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = get_settings()
         self.setWindowTitle('AutoSlide - AI PPT 生成器')
-        self.setMinimumSize(1200, 800)
+        self._fit_to_screen()
         self.init_ui()
         self.apply_theme()
+        self.refresh_status()
+
+    def _fit_to_screen(self):
+        """初始尺寸不超过屏幕可用区域，小屏直接最大化。
+
+        旧实现写死 setMinimumSize(1200, 800)：高分屏 150% 缩放时可用高度只有 ~690px，
+        窗口比屏幕还高、底部按钮被裁掉。现在最小尺寸交给布局（左侧表单在滚动区域内）。
+        """
+        screen = self.screen() or QApplication.primaryScreen()
+        want_w, want_h = 1200, 800
+        if screen is None:
+            self.resize(want_w, want_h)
+            return
+        avail = screen.availableGeometry()
+        self.resize(min(want_w, avail.width()), min(want_h, avail.height()))
+        if avail.width() < want_w + 50 or avail.height() < want_h + 50:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+
+    def refresh_status(self):
+        """状态栏：已配置 Key 显示"就绪"，否则提示先配置（原先永远显示"请先配置"）。"""
+        try:
+            has_key = bool(self.settings.get_ai_config().get('api_key'))
+        except Exception:
+            has_key = False
+        self.statusBar().showMessage('就绪' if has_key else '就绪 - 请先在「设置」中配置 API Key')
 
     def apply_theme(self):
         """应用当前主题（浅色/深色）"""
@@ -92,10 +118,19 @@ class MainWindow(QMainWindow):
         self.preview = PreviewWidget(self)
         # 连接预览信号（替代依赖 parent() 层级的脆弱方式）
         self.generator.preview_requested.connect(self.preview.update_preview)
-        content.addWidget(self.generator, stretch=1)
+        # 左侧表单自身最小高度约 700px：放进滚动区域，小屏幕/高缩放下也能操作全部控件
+        scroll = QScrollArea()
+        scroll.setObjectName('generatorScroll')
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(self.generator)
+        # 左侧不被 1:2 的拉伸比例挤到小于表单自身的最小宽度（否则控件被横向裁掉）
+        scroll.setMinimumWidth(self.generator.minimumSizeHint().width()
+                               + scroll.verticalScrollBar().sizeHint().width() + 4)
+        self.generator_scroll = scroll
+        content.addWidget(scroll, stretch=1)
         content.addWidget(self.preview, stretch=2)
         layout.addLayout(content)
-        self.statusBar().showMessage('就绪 - 请先配置 AI 设置')
 
     def toggle_theme(self):
         """切换浅色/深色主题"""
@@ -108,6 +143,7 @@ class MainWindow(QMainWindow):
         self.theme_btn.setText('浅色' if new_theme == 'dark' else '深色')
         # 重新应用主题
         apply_theme(QApplication.instance(), new_theme)
+        self.preview.refresh_theme()  # 预览 HTML 的配色在渲染时确定，需要按新主题重绘
         self.statusBar().showMessage(f'已切换到{"深色" if new_theme == "dark" else "浅色"}模式')
         logging.getLogger('autoslide').info(f"主题切换: {new_theme}")
 
@@ -115,6 +151,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self)
         if dialog.exec():
             self.settings = get_settings()
+            self.refresh_status()
 
     def show_about(self):
         QMessageBox.about(self, '关于 AutoSlide', 'AutoSlide v1.1.3\nAI 驱动的 PPT 生成器')

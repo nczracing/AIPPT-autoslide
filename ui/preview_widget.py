@@ -185,6 +185,14 @@ class PreviewWidget(QWidget):
         except Exception:
             return False
 
+    def refresh_theme(self):
+        """主题切换后按新配色重绘当前页（保持当前选中的页，不重建缩略图）。"""
+        if self.current_presentation and self.current_presentation.slides:
+            row = self.thumbnail_list.currentRow()
+            self._on_thumbnail_selected(row if row >= 0 else 0)
+        elif self.current_presentation is None:
+            self._show_empty_state()
+
     def update_preview(self, presentation: Presentation):
         """更新预览内容"""
         self.current_presentation = presentation
