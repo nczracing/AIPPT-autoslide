@@ -120,6 +120,68 @@ def test_generate_json_fallback_policy():
     assert c.generate_json("p") == {"slides": []} and len(calls) == 2, "内容问题应回退重试"
 
 
+def test_log_pruning_and_noise():
+    """日志只保留最新 N 个；第三方库不再把请求体写入 DEBUG 日志。"""
+    import logging
+    import time
+    from utils.logger import prune_old_logs, quiet_noisy_loggers, setup_logger
+
+    with tempfile.TemporaryDirectory() as d:
+        base = time.time() - 1000
+        for i in range(25):
+            f = Path(d) / f"autoslide_{i:02d}.log"
+            f.write_text("x")
+            os.utime(f, (base + i, base + i))
+        (Path(d) / "other.txt").write_text("keep")
+        assert prune_old_logs(d, keep=20) == 5
+        left = sorted(p.name for p in Path(d).glob("autoslide_*.log"))
+        assert len(left) == 20 and left[0] == "autoslide_05.log" and left[-1] == "autoslide_24.log", left
+        assert (Path(d) / "other.txt").exists(), "不应误删非日志文件"
+        assert prune_old_logs(d, keep=20) == 0
+        assert prune_old_logs(Path(d) / "不存在", keep=20) == 0
+
+        # 回归：传入 log_dir 时 setup_logger 曾因局部 import sys 抛 UnboundLocalError
+        lg = setup_logger("autoslide_test_logger", log_dir=d)
+        for h in list(lg.handlers):
+            h.close()
+            lg.removeHandler(h)
+
+    quiet_noisy_loggers()
+    for name in ("openai", "httpx", "urllib3"):
+        assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING
+
+
+def test_preview_escaping_and_thumbnails():
+    """预览：AI 文本中的 < > & 必须转义；缩略图是纯文本而非 HTML 源码；空演示文稿不崩溃。"""
+    app = _qapp()
+    from ui.preview_widget import PreviewWidget
+    from settings_module import Presentation, Slide
+
+    p = Presentation(title="t")
+    p.add_slide(Slide(page=0, title="R&D <b>加粗</b>\n换行", points=["a<b 且 c>d", "x & y"],
+                      detail="第一行\n第二行 <script>x</script>", notes="备注 & 说明"))
+    p.add_slide(Slide(page=0, title="参考", layout="references", points=["文献"]))
+    w = PreviewWidget()
+    w.show()
+    w.update_preview(p)
+    app.processEvents()
+
+    plain = w.main_preview.toPlainText()
+    for expect in ("R&D <b>加粗</b>", "a<b 且 c>d", "x & y", "<script>x</script>", "备注 & 说明"):
+        assert expect in plain, f"{expect!r} 应按字面显示: {plain!r}"
+    html = w.main_preview.toHtml()
+    assert "<script" not in html.lower().replace("&lt;script", "")
+
+    t0, t1 = w.thumbnail_list.item(0), w.thumbnail_list.item(1)
+    assert "<div" not in t0.text() and t0.text().startswith("第1页  R&D <b>加粗</b> 换行"), t0.text()
+    assert t0.text().endswith("\n右侧") and t1.text().endswith("\n参考"), (t0.text(), t1.text())
+    assert "&lt;" in t0.toolTip() and "a&lt;b" in t0.toolTip()
+
+    w.update_preview(Presentation(title="空"))  # 以前会 IndexError
+    assert w.thumbnail_list.count() == 0
+    w.deleteLater()
+
+
 def test_markdown():
     out = _clean_markdown("## 标题\n使用 snake_case_name 与 *斜体* 和 **粗体**\n- 项目\n> 引用")
     assert "snake_case_name" in out, out

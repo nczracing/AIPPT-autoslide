@@ -155,7 +155,7 @@ sys.excepthook = _global_excepthook
 try:
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import qInstallMessageHandler, QtMsgType
-    from utils.logger import setup_logger  # noqa: F401  保留兼容；本文件使用 bootstrap 根日志
+    from utils.logger import prune_old_logs, quiet_noisy_loggers
     from ui.main_window import MainWindow
     from ui.theme import apply_theme
 except Exception as e:
@@ -188,11 +188,13 @@ qInstallMessageHandler(qt_message_handler)
 # 5) 主流程
 # ----------------------------------------------------------------------------
 def main():
+    quiet_noisy_loggers()
+    removed = prune_old_logs(LOG_FILE.parent)
     logger.info("=" * 60)
     logger.info("AutoSlide 启动")
     logger.info(f"运行模式: {'exe' if getattr(sys, 'frozen', False) else 'source'}")
     logger.info(f"程序目录: {_app_dir()}")
-    logger.info(f"日志文件: {LOG_FILE}")
+    logger.info(f"日志文件: {LOG_FILE}" + (f"（已清理 {removed} 个旧日志）" if removed else ""))
     logger.info("=" * 60)
 
     app = QApplication(sys.argv)

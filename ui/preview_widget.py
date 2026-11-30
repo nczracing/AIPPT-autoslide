@@ -11,6 +11,12 @@ from PyQt6.QtGui import QPalette
 from settings_module import Presentation
 import os
 import base64
+from html import escape as _escape
+
+
+def _h(text) -> str:
+    """文本转 HTML 安全片段：转义 < > & 引号，保留换行（AI 输出可能含 'R&D'、'a<b' 等）。"""
+    return _escape(str(text if text is not None else ""), quote=True).replace("\r\n", "\n").replace("\n", "<br>")
 
 
 class SlideThumbnail(QListWidgetItem):
@@ -28,37 +34,27 @@ class SlideThumbnail(QListWidgetItem):
     def __init__(self, slide, theme="business"):
         self.slide = slide
         self.theme = theme
-        # 生成缩略图HTML作为item的文本
-        thumb_html = self._generate_thumbnail_html(slide, theme)
-        super().__init__(thumb_html)
+        # QListWidgetItem 只渲染纯文本（旧实现把 HTML 源码当文字显示）：
+        # 两行纯文本（页码+标题 / 版式），要点预览放在悬停提示里
+        super().__init__(self._thumbnail_text(slide))
+        self.setToolTip(self._thumbnail_tooltip(slide))
         self.setData(Qt.ItemDataRole.UserRole, slide)
         self.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
 
-    def _generate_thumbnail_html(self, slide, theme="business"):
-        """生成缩略图HTML"""
-        # 缩略图统一使用浅色背景以便识别
-        layout_hint = slide.image_layout or "right"
-        layout_label = self.LAYOUT_ICONS.get(layout_hint, "右侧")
+    def _thumbnail_text(self, slide) -> str:
+        if getattr(slide, "layout", "") == "references":
+            layout_label = self.LAYOUT_ICONS["references"]
+        else:
+            layout_label = self.LAYOUT_ICONS.get(slide.image_layout or "right", "右侧")
+        title = " ".join(str(slide.title or "").split())
+        return f"第{slide.page}页  {title}\n{layout_label}"
 
-        theme_colors = PreviewWidget.THEME_COLORS.get(theme, PreviewWidget.THEME_COLORS["business"])
-
-        # 截取前3个要点
-        points_preview = " ".join(slide.points[:3])[:30] if slide.points else ""
-
-        html = f'''
-        <div style="background:white;border-radius:6px;padding:8px;margin:4px 0;
-                   border:2px solid transparent;font-size:11px;">
-            <div style="font-weight:bold;color:{theme_colors['accent']};font-size:12px;
-                       margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                第{slide.page}页: {slide.title}
-            </div>
-            <div style="color:#666;font-size:10px;margin-bottom:4px;">
-                {points_preview}
-            </div>
-            <div style="color:#999;font-size:9px;">{layout_label}</div>
-        </div>
-        '''
-        return html
+    @staticmethod
+    def _thumbnail_tooltip(slide) -> str:
+        """悬停提示：完整标题 + 前 3 个要点（Qt 富文本提示，内容需转义）。"""
+        parts = [f"<b>{_h(slide.title)}</b>"]
+        parts += [f"• {_h(p)}" for p in (slide.points or [])[:3]]
+        return "<br>".join(parts)
 
 
 class PreviewWidget(QWidget):
@@ -116,6 +112,8 @@ class PreviewWidget(QWidget):
         self.thumbnail_list.setObjectName('thumbnailList')
         self.thumbnail_list.setIconSize(QSize(80, 45))
         self.thumbnail_list.setMaximumWidth(160)
+        self.thumbnail_list.setWordWrap(False)
+        self.thumbnail_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.thumbnail_list.setEditTriggers(QListWidget.EditTrigger.NoEditTriggers)
         self.thumbnail_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.thumbnail_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -206,8 +204,11 @@ class PreviewWidget(QWidget):
         # 更新页码信息
         self.page_label.setText(f'共 {len(presentation.slides)} 页')
 
-        # 显示第一页详情
-        self._show_slide_detail(presentation.slides[0], is_dark, theme_colors)
+        # 显示第一页详情（空演示文稿没有页面，回到空状态而不是 IndexError）
+        if presentation.slides:
+            self._show_slide_detail(presentation.slides[0], is_dark, theme_colors)
+        else:
+            self._show_empty_state()
 
     def _on_thumbnail_selected(self, row):
         """缩略图选择回调"""
@@ -253,7 +254,7 @@ class PreviewWidget(QWidget):
             f'box-shadow:0 2px 8px rgba(0,0,0,0.06);">',
             # 标题
             f'<h2 style="margin:0 0 12px 0;color:{title_color};font-size:22px;'
-            f'font-weight:700;">{slide.title}</h2>',
+            f'font-weight:700;">{_h(slide.title)}</h2>',
             # 元信息行
             '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">',
             f'<span style="background:{theme_colors["accent"]};color:white;'
@@ -280,7 +281,7 @@ class PreviewWidget(QWidget):
             for point in slide.points:
                 html_parts.append(
                     f'<li style="margin:6px 0;color:{point_color};font-size:14px;'
-                    f'line-height:1.6;">{point}</li>'
+                    f'line-height:1.6;">{_h(point)}</li>'
                 )
             html_parts.append('</ul>')
         else:
@@ -300,7 +301,7 @@ class PreviewWidget(QWidget):
         if slide.detail:
             html_parts.append(
                 f'<div style="font-size:14px;line-height:1.7;color:{text_color};'
-                f'margin-bottom:12px;">{slide.detail}</div>'
+                f'margin-bottom:12px;">{_h(slide.detail)}</div>'
             )
         else:
             html_parts.append(
@@ -315,7 +316,7 @@ class PreviewWidget(QWidget):
                 f'<div style="font-size:12px;font-weight:600;color:{muted_color};'
                 f'margin-bottom:6px;">备注</div>'
                 f'<div style="font-size:13px;color:{muted_color};font-style:italic;">'
-                f'{slide.notes}</div></div>'
+                f'{_h(slide.notes)}</div></div>'
             )
 
         # 插图
