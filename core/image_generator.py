@@ -62,25 +62,46 @@ class ImageGenerator:
         if self.client is None:
             self._connect()
 
+    @staticmethod
+    def _host(url: str) -> str:
+        from urllib.parse import urlparse
+        try:
+            return (urlparse(url.strip()).hostname or "").lower()
+        except ValueError:
+            return ""
+
+    @classmethod
+    def resolve_image_api_key(cls, ai_config: dict, ppt_cfg: dict, image_base_url: str):
+        """确定图像接口使用的 Key，返回 (key, 来源)。
+
+        优先级：专用 image_api_key > 文本模型 Key（仅当两者指向同一主机）>
+        环境变量 AGNES_API_KEY（仅当图像接口是 agnes-ai.com）。
+        安全：文本模型 Key 绝不发送给不同主机（例如用户只配了 OpenAI/DeepSeek 的 Key，
+        而图像接口默认是 Agnes）——否则会把凭据泄露给用户从未配置过的第三方服务。
+        """
+        image_key = (ppt_cfg.get("image_api_key") or "").strip()
+        if image_key:
+            return image_key, "image_api_key"
+        ai_key = (ai_config.get("api_key") or "").strip()
+        ai_base = ai_config.get("base_url") or "https://api.openai.com/v1"
+        if ai_key:
+            image_host = cls._host(image_base_url)
+            if image_host and image_host == cls._host(ai_base):
+                return ai_key, "ai.api_key（同一服务）"
+            logger.info("图像接口(%s)与文本模型接口(%s)不是同一服务，不复用文本模型 Key",
+                        image_host or "?", cls._host(ai_base) or "?")
+        env_key = os.environ.get("AGNES_API_KEY", "").strip()
+        host = cls._host(image_base_url)
+        if env_key and (host == "agnes-ai.com" or host.endswith(".agnes-ai.com")):
+            return env_key, "env AGNES_API_KEY"  # Agnes 的 Key 只发给 Agnes
+        return "", ""
+
     def _connect(self):
         """建立图像客户端；无 Key 或连接失败时保持 None，走兜底。"""
         config = self.settings.get_ai_config()
         ppt_cfg = self.settings.get_ppt_config()
-        # 图像 API Key 优先级：ppt.image_api_key > ai.api_key > 环境变量 AGNES_API_KEY
-        api_key = (
-            ppt_cfg.get("image_api_key", "")
-            or config.get("api_key", "")
-            or os.environ.get("AGNES_API_KEY", "")
-        )
-        if ppt_cfg.get("image_api_key", ""):
-            key_source = "image_api_key"
-        elif config.get("api_key", ""):
-            key_source = "ai.api_key"
-        elif os.environ.get("AGNES_API_KEY", ""):
-            key_source = "env AGNES_API_KEY"
-        else:
-            key_source = ""
         base_url = ppt_cfg.get("image_base_url", "") or "https://apihub.agnes-ai.com/v1"
+        api_key, key_source = self.resolve_image_api_key(config, ppt_cfg, base_url)
         if not api_key:
             logger.info("未配置图像 API Key，将使用本地示意图兜底")
             return

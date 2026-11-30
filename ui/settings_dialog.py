@@ -82,6 +82,8 @@ class SettingsDialog(QDialog):
         self.max_tokens_spin = QSpinBox()
         self.max_tokens_spin.setRange(256, 16384)
         self.max_tokens_spin.setValue(4096)
+        self.max_tokens_spin.setToolTip('普通对话请求的输出上限。生成 PPT 大纲固定使用 8192，'
+                                        '页数较多时会自动分批续写，不受此值影响。')
         ai_layout.addRow('最大 Token 数:', self.max_tokens_spin)
 
         temp_layout = QHBoxLayout()
@@ -129,7 +131,7 @@ class SettingsDialog(QDialog):
 
         self.image_api_key_input = QLineEdit()
         self.image_api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.image_api_key_input.setPlaceholderText('留空则复用上方 AI Key 或环境变量 AGNES_API_KEY')
+        self.image_api_key_input.setPlaceholderText('留空：与文本模型是同一服务时复用其 Key；否则需在此单独填写（不会把文本模型 Key 发给其他服务）')
         ppt_layout.addRow('图像 API 密钥 (API Key):', self.image_api_key_input)
 
         self.image_size_combo = QComboBox()

@@ -154,7 +154,7 @@ class MainWindow(QMainWindow):
             self.refresh_status()
 
     def show_about(self):
-        QMessageBox.about(self, '关于 AutoSlide', 'AutoSlide v1.1.3\nAI 驱动的 PPT 生成器')
+        QMessageBox.about(self, '关于 AutoSlide', 'AutoSlide v1.1.4\nAI 驱动的 PPT 生成器')
 
     def update_preview(self, presentation):
         """更新预览面板"""

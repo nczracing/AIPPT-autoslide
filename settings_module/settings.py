@@ -110,7 +110,7 @@ class Settings:
                 "image_provider": "agnes",
                 "image_model": "agnes-image-2.1-flash",
                 "image_base_url": "https://apihub.agnes-ai.com/v1",
-                # 图像独立 API Key（留空则复用 ai.api_key，再兜底环境变量 AGNES_API_KEY）
+                # 图像独立 API Key（留空：仅当图像接口与文本模型同主机时复用 ai.api_key；Agnes 接口可用环境变量 AGNES_API_KEY）
                 "image_api_key": "",
                 "image_size": "1024x768",
             },

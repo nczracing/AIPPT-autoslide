@@ -629,6 +629,60 @@ def test_generator_widget_flow():
     widget.deleteLater()
 
 
+def test_image_key_not_leaked_to_other_hosts():
+    """安全回归：文本模型 Key 只能发给同一主机；不能因图像接口默认是 Agnes 就把 OpenAI/DeepSeek Key 发过去。"""
+    from core.image_generator import ImageGenerator as IG
+
+    agnes = "https://apihub.agnes-ai.com/v1"
+    r = IG.resolve_image_api_key
+
+    old_env = os.environ.pop("AGNES_API_KEY", None)
+    try:
+        # 专用 Key 优先
+        assert r({"api_key": "ai"}, {"image_api_key": " img "}, agnes) == ("img", "image_api_key")
+        # 不同主机：不复用（旧实现会把 OpenAI Key 发给 Agnes）
+        assert r({"api_key": "sk-openai", "base_url": "https://api.openai.com/v1"}, {}, agnes) == ("", "")
+        assert r({"api_key": "sk-ds", "base_url": "https://api.deepseek.com/v1"}, {}, agnes) == ("", "")
+        assert r({"api_key": "sk-openai"}, {}, agnes) == ("", ""), "未填 base_url 默认视为 api.openai.com"
+        # 同一主机（大小写/路径不同）：复用
+        key, src = r({"api_key": "k", "base_url": "https://API.OpenAI.com/v1/"}, {}, "https://api.openai.com/v1")
+        assert key == "k" and "同一服务" in src
+        assert r({"api_key": "k", "base_url": agnes}, {}, agnes)[0] == "k"
+        # 仅主机名后缀相似的钓鱼域名不算同一服务
+        assert r({"api_key": "k", "base_url": "https://api.openai.com.evil.io/v1"}, {},
+                 "https://api.openai.com/v1") == ("", "")
+        # 非法 URL 不崩溃
+        assert r({"api_key": "k", "base_url": "not a url"}, {}, "://") == ("", "")
+
+        # 环境变量 AGNES_API_KEY 只发给 Agnes
+        os.environ["AGNES_API_KEY"] = "env-key"
+        assert r({}, {}, agnes) == ("env-key", "env AGNES_API_KEY")
+        assert r({}, {}, "https://api.openai.com/v1") == ("", "")
+        assert r({}, {}, "https://evil-agnes-ai.com/v1") == ("", "")
+    finally:
+        os.environ.pop("AGNES_API_KEY", None)
+        if old_env is not None:
+            os.environ["AGNES_API_KEY"] = old_env
+
+    # 端到端：只配了 OpenAI Key + 默认 Agnes 图像接口 → 不建立 AI 图像客户端（走本地兜底）
+    class FakeSettings:
+        def get_ai_config(self):
+            return {"api_key": "sk-openai", "base_url": "https://api.openai.com/v1"}
+
+        def get_ppt_config(self):
+            return {"image_base_url": agnes, "image_api_key": ""}
+
+    ig = IG.__new__(IG)
+    ig.settings, ig.client = FakeSettings(), None
+    saved_env = os.environ.pop("AGNES_API_KEY", None)  # 本机可能设置了该变量，屏蔽后才能测"仅文本模型 Key"的场景
+    try:
+        ig._connect()
+    finally:
+        if saved_env is not None:
+            os.environ["AGNES_API_KEY"] = saved_env
+    assert ig.client is None, "不同服务的文本模型 Key 不能用于图像接口"
+
+
 def test_image_session_dir_reused():
     """回归：同一次生成内多张图共用一个会话目录（旧实现每张图一个目录）。"""
     from core.image_generator import ImageGenerator
