@@ -29,6 +29,7 @@ class OutlineGenerator:
         style: str = "Business",
         references: str = "",
         context: str = "",
+        should_stop=None,
     ) -> Presentation:
         """生成演示文稿大纲
 
@@ -61,7 +62,8 @@ class OutlineGenerator:
 
         # 页数多时首轮输出会触到 max_tokens 被截断：按批续写补齐缺失页
         slides_data = self._complete_slides(
-            slides_data, topic, page_count, language, style, references, context
+            slides_data, topic, page_count, language, style, references, context,
+            should_stop=should_stop,
         )
 
         # 构建Presentation对象
@@ -122,12 +124,15 @@ class OutlineGenerator:
     SHORTFALL_TOLERANCE = 1  # 少 1 页视为模型的小偏差，不再续写（避免在"谢谢"页后多出一页）
 
     def _complete_slides(self, slides_data, topic, page_count, language, style,
-                         references="", context=""):
+                         references="", context="", should_stop=None):
         """返回补齐后的页面数据列表；续写失败只记录日志，保留已有页面而不是整体失败。"""
         slides_data = list(slides_data)
         rounds = 0
         while (page_count - len(slides_data) > self.SHORTFALL_TOLERANCE
                and rounds < self.MAX_CONTINUATIONS):
+            if should_stop and should_stop():
+                logger.info("用户已取消，停止续写")  # 每轮都是可能长达数分钟的阻塞请求
+                break
             rounds += 1
             start = len(slides_data) + 1
             remaining = page_count - len(slides_data)

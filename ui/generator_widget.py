@@ -77,6 +77,7 @@ class GenerateThread(QThread):
                 self.style,
                 references=self.references,
                 context=self.context,
+                should_stop=self.is_cancelled,
             )
             if self.is_cancelled():
                 logger.info("用户已取消（大纲阶段结束后）")

@@ -565,7 +565,7 @@ def test_generator_widget_flow():
     delay = {"s": 0.0}
 
     class FakeOutline:
-        def generate(self, topic, pages, lang, style, references="", context=""):
+        def generate(self, topic, pages, lang, style, references="", context="", should_stop=None):
             time.sleep(delay["s"])
             pres = Presentation(title=topic)
             pres.add_slide(Slide(page=0, title="封面"))
@@ -912,6 +912,26 @@ def test_outline_continuation():
     # 页数达标 / 仅差 1 页：不续写
     ai = _ScriptedAI(_slides(1, 9))
     assert len(make(ai).generate("主题", page_count=10).slides) == 9 and len(ai.prompts) == 1
+
+    # 用户取消：续写轮次之间检查取消标记，不再发起后续的阻塞请求
+    ai = _ScriptedAI(_slides(1, 4), _slides(5, 14), _slides(15, 25))
+    flag = {"stop": False}
+
+    def stop_after_first():
+        return flag["stop"]
+
+    gen = make(ai)
+    orig = ai.generate_json
+
+    def gen_json(prompt, **kw):
+        out = orig(prompt, **kw)
+        if len(ai.prompts) == 2:  # 首轮大纲(1) + 第一轮续写(2) 返回后，用户点了取消
+            flag["stop"] = True
+        return out
+
+    ai.generate_json = gen_json
+    pres = gen.generate("主题", page_count=25, should_stop=stop_after_first)
+    assert len(ai.prompts) == 2 and len(pres.slides) == 14, (len(ai.prompts), len(pres.slides))
 
     # 参考文献页追加在补齐之后
     ai = _ScriptedAI(_slides(1, 3), _slides(4, 6))
