@@ -2,7 +2,6 @@
 Image processing utilities
 """
 from PIL import Image
-from io import BytesIO
 from pathlib import Path
 
 

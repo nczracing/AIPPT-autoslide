@@ -60,7 +60,7 @@ class AIClient:
                     timeout=timeout,
                 )
         except Exception as e:
-            raise ConnectionError(f"连接AI服务失败: {e}")
+            raise ConnectionError(f"连接AI服务失败: {e}") from e
 
     def chat(
         self,
@@ -87,7 +87,7 @@ class AIClient:
                 lambda: self._chat(messages, model, temperature, max_tokens, response_format)
             )
         except Exception as e:
-            raise RuntimeError(f"AI调用失败: {e}")
+            raise RuntimeError(f"AI调用失败: {e}") from e
 
     # 可重试的临时性故障：限流/超时/连接中断/服务端 5xx；401/400 等确定性错误不重试
     MAX_RETRIES = 2

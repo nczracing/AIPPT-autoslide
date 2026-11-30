@@ -4,10 +4,13 @@
 覆盖：JSON 容错解析、重试策略、Markdown 解析（编码/snake_case）、
 大纲规范化（脏数据/页码重排）。运行：python tests/_test_core.py
 """
+import os
 import sys
 import tempfile
 from pathlib import Path
 
+# 无界面运行（CI/终端）；必须在导入 PyQt 之前设置
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.ai_client import AIClient  # noqa: E402
@@ -183,6 +186,206 @@ def test_pdf_parsing():
         text = parse_reference_file(str(pdf))
     assert "[第1页]" in text and "[第2页]" in text, text
     assert "Alpha" in text and "Beta" in text, text
+
+
+def _qapp():
+    """进程内唯一的 QApplication（QWidget 与 QThread 测试共用）。"""
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def _make_pipeline_fixture():
+    """构造 GenerateThread + 假出图器（记录并发峰值与调用数）。"""
+    import threading
+    import time
+    _qapp()
+    import ui.generator_widget as gw
+    from settings_module import Presentation, Slide
+
+    class FakeGen:
+        def __init__(self):
+            self.active = self.peak = self.calls = 0
+            self.lock = threading.Lock()
+
+        def generate(self, prompt, **kw):
+            with self.lock:
+                self.active += 1
+                self.calls += 1
+                self.peak = max(self.peak, self.active)
+            time.sleep(0.2)
+            with self.lock:
+                self.active -= 1
+            return f"/fake/{kw['filename_prefix']}.png"
+
+    class FakeSettings:
+        def get_ppt_config(self):
+            return {"enable_images": True}
+
+    fake = FakeGen()
+    gw.ImageGenerator = lambda: fake
+    gw.get_settings = lambda: FakeSettings()
+    pres = Presentation(title="t")
+    for i in range(6):
+        pres.add_slide(Slide(page=0, title=f"页{i}", image_prompt="a cat"))
+    thread = gw.GenerateThread("t", 5, "zh", "Business")
+    return gw, thread, pres, fake
+
+
+def test_parallel_image_generation():
+    """回归：插图并发生成（峰值=IMAGE_WORKERS），总耗时远小于串行，进度单调不回退。"""
+    import time
+    gw, thread, pres, fake = _make_pipeline_fixture()
+    percents = []
+    thread.progress_step.connect(lambda p, m, e: percents.append(p))
+    t0 = time.monotonic()
+    thread._generate_images(pres)
+    elapsed = time.monotonic() - t0
+    assert fake.peak == gw.GenerateThread.IMAGE_WORKERS, fake.peak
+    assert elapsed < 6 * 0.2 * 0.75, f"并发应明显快于串行(1.2s)，实际 {elapsed:.2f}s"
+    assert all(s.image_path for s in pres.slides)
+    assert percents == sorted(percents) and percents[-1] == gw.STAGE_IMAGES_END, percents
+
+
+def test_cancel_image_generation():
+    """回归：取消后不再派发新的出图任务，且不抛异常。"""
+    gw, thread, pres, fake = _make_pipeline_fixture()
+    thread.cancel()
+    thread._generate_images(pres)
+    assert fake.calls == 0 and not any(s.image_path for s in pres.slides)
+
+    gw, thread, pres, fake = _make_pipeline_fixture()
+    seen = []
+
+    def on_progress(p, m, e):
+        seen.append(p)
+        if len(seen) == 2:  # 首张完成后立刻取消
+            thread.cancel()
+
+    thread.progress_step.connect(on_progress)
+    thread._generate_images(pres)
+    assert 0 < fake.calls < 6, fake.calls
+    assert thread.is_cancelled()
+
+
+def test_generator_widget_flow():
+    """集成：用假的大纲生成器驱动真实 GeneratorWidget，验证成功 / 取消两条界面路径。"""
+    import time
+    app = _qapp()
+    import ui.generator_widget as gw
+    from settings_module import Presentation, Slide
+
+    class FakeSettings:
+        def get_ai_config(self):
+            return {"api_key": "k"}
+
+        def get_ppt_config(self):
+            return {"enable_images": False}
+
+    delay = {"s": 0.0}
+
+    class FakeOutline:
+        def generate(self, topic, pages, lang, style, references="", context=""):
+            time.sleep(delay["s"])
+            pres = Presentation(title=topic)
+            pres.add_slide(Slide(page=0, title="封面"))
+            return pres
+
+    gw.get_settings = lambda: FakeSettings()
+    gw.OutlineGenerator = FakeOutline
+
+    def spin(cond, timeout=8.0):
+        t0 = time.monotonic()
+        while not cond() and time.monotonic() - t0 < timeout:
+            app.processEvents()
+            time.sleep(0.01)
+        assert cond(), "等待界面状态超时"
+
+    widget = gw.GeneratorWidget()
+    widget.topic_input.setText("测试主题")
+    assert widget.cancel_btn.isHidden(), "空闲时不应显示取消按钮"
+
+    # 路径 1：正常完成
+    widget.start_generate()
+    assert not widget.cancel_btn.isHidden() and not widget.generate_btn.isEnabled()
+    spin(lambda: widget.thread is None)
+    assert widget.current_presentation is not None
+    assert widget.cancel_btn.isHidden() and widget.generate_btn.isEnabled()
+    assert widget.progress_label.objectName() == "doneLabel"
+
+    # 路径 2：生成中取消
+    widget.current_presentation = None
+    delay["s"] = 0.4
+    widget.start_generate()
+    assert widget.progress_label.objectName() == "progressLabel", "新一轮生成应还原进度样式"
+    widget.cancel_generate()
+    assert not widget.cancel_btn.isEnabled(), "取消中不应重复点击"
+    spin(lambda: widget.thread is None)
+    assert widget.progress_label.text() == "已取消生成"
+    assert widget.current_presentation is None, "取消后不应产出结果"
+    assert widget.cancel_btn.isHidden() and widget.generate_btn.isEnabled()
+    widget.deleteLater()
+
+
+def test_image_session_dir_reused():
+    """回归：同一次生成内多张图共用一个会话目录（旧实现每张图一个目录）。"""
+    from core.image_generator import ImageGenerator
+    with tempfile.TemporaryDirectory() as d:
+        old_root = ImageGenerator._IMAGES_ROOT
+        ImageGenerator._IMAGES_ROOT = Path(d)
+        try:
+            a, b = ImageGenerator(client=object()), ImageGenerator(client=object())
+            first = a._instance_session_dir()
+            assert a._instance_session_dir() == first
+            assert b._instance_session_dir() != first
+            assert len([p for p in Path(d).iterdir() if p.is_dir()]) == 2
+        finally:
+            ImageGenerator._IMAGES_ROOT = old_root
+
+
+def test_secret_storage():
+    """回归：API Key 加密落盘、旧明文自动迁移、导出不含密钥、导入保留本机密钥。"""
+    import json
+    import settings_module.settings as sm
+    from settings_module import secure
+
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d) / "settings.json"
+        orig = sm.Settings._get_config_dir
+        sm.Settings._get_config_dir = lambda self: Path(d)
+        try:
+            s = sm.Settings()
+            s.save_ai_config({"api_key": "sk-test-12345"})
+            s.save_ppt_config({"image_api_key": "img-key-999"})
+            raw = cfg.read_text(encoding="utf-8")
+            if secure.is_available():
+                assert "sk-test-12345" not in raw and "img-key-999" not in raw, "密钥不应明文落盘"
+                assert json.loads(raw)["ai"]["api_key"].startswith(secure.PREFIX)
+
+            s2 = sm.Settings()  # 重新加载应解密回明文
+            assert s2.get_ai_config()["api_key"] == "sk-test-12345"
+            assert s2.get_ppt_config()["image_api_key"] == "img-key-999"
+
+            # 旧版明文配置：能读取，并在加载后自动改写为加密格式
+            data = json.loads(raw)
+            data["ai"]["api_key"] = "legacy-plain"
+            data["ppt"]["image_api_key"] = ""
+            cfg.write_text(json.dumps(data), encoding="utf-8")
+            s3 = sm.Settings()
+            assert s3.get_ai_config()["api_key"] == "legacy-plain"
+            if secure.is_available():
+                assert "legacy-plain" not in cfg.read_text(encoding="utf-8"), "明文应被迁移加密"
+
+            # 导出不含密钥；导入不含密钥的文件时保留本机已有密钥
+            out = Path(d) / "export.json"
+            assert s3.export_config(str(out))
+            assert json.loads(out.read_text(encoding="utf-8"))["ai"]["api_key"] == ""
+            assert s3.import_config(str(out))
+            assert s3.get_ai_config()["api_key"] == "legacy-plain"
+
+            # 损坏/来自其他用户的密文：返回空串而不是崩溃
+            assert secure.unprotect(secure.PREFIX + "@@@") == ""
+        finally:
+            sm.Settings._get_config_dir = orig
 
 
 class _FakeAI:

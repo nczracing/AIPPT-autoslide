@@ -607,16 +607,10 @@ def apply_theme(app, theme_mode="light"):
         bg = BG_DARK
         card = BG_CARD_DARK
         text = TEXT_MAIN_DARK
-        sub = TEXT_SUB_DARK
-        muted = TEXT_MUTED_DARK
-        border = BORDER_DARK
     else:
         bg = BG_LIGHT
         card = BG_CARD
         text = TEXT_MAIN
-        sub = TEXT_SUB
-        muted = TEXT_MUTED
-        border = BORDER
     
     palette.setColor(QPalette.ColorRole.Window, QColor(bg))
     palette.setColor(QPalette.ColorRole.WindowText, QColor(text))

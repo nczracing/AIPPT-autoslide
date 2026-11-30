@@ -3,7 +3,7 @@
 数据模型定义
 """
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List
 
 
 @dataclass

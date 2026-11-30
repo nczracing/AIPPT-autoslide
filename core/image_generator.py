@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -119,7 +120,7 @@ class ImageGenerator:
         if not image_prompt and not slide_title:
             return None
 
-        output_dir = Path(output_dir) if output_dir else self._session_dir()
+        output_dir = Path(output_dir) if output_dir else self._instance_session_dir()
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # 1) AI 图像优先（按布局请求匹配比例）
@@ -141,6 +142,20 @@ class ImageGenerator:
                 os.environ.get("TEMP") or os.environ.get("TMP") or Path.home()
             ) / "AutoSlide" / "images"
         return cls._IMAGES_ROOT
+
+    _session_path = None
+    _session_lock = threading.Lock()
+
+    def _instance_session_dir(self) -> Path:
+        """同一个 ImageGenerator 实例（=一次生成）内复用同一个会话目录。
+
+        旧实现每张图都新建一个会话目录并触发一次旧目录清理，一次生成会留下
+        N 个目录；并发出图时还需要线程安全，所以加锁懒创建。
+        """
+        with self._session_lock:
+            if self._session_path is None:
+                self._session_path = self._session_dir()
+            return self._session_path
 
     @classmethod
     def _session_dir(cls) -> Path:

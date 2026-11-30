@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
 import logging
 from PyQt6.QtWidgets import QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QMessageBox, QApplication
-from PyQt6.QtCore import Qt, QEvent
+from PyQt6.QtCore import QEvent
 from settings_module import get_settings
 from ui.settings_dialog import SettingsDialog
 from ui.generator_widget import GeneratorWidget
 from ui.preview_widget import PreviewWidget
-from ui.theme import apply_theme, BG_LIGHT, TEXT_MAIN, PRIMARY
-import sys
+from ui.theme import apply_theme
 
 
 class MainWindow(QMainWindow):

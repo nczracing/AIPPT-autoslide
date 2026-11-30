@@ -5,9 +5,9 @@
 """
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QTextBrowser, QListWidget, QListWidgetItem,
-                             QScrollArea, QFrame)
+                             QFrame)
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QPixmap, QPainter, QColor, QBrush, QPalette
+from PyQt6.QtGui import QPalette
 from settings_module import Presentation
 import os
 import base64
@@ -36,7 +36,7 @@ class SlideThumbnail(QListWidgetItem):
 
     def _generate_thumbnail_html(self, slide, theme="business"):
         """生成缩略图HTML"""
-        is_dark = False  # 缩略图统一浅色背景以便识别
+        # 缩略图统一使用浅色背景以便识别
         layout_hint = slide.image_layout or "right"
         layout_label = self.LAYOUT_ICONS.get(layout_hint, "右侧")
 
@@ -255,17 +255,17 @@ class PreviewWidget(QWidget):
             f'<h2 style="margin:0 0 12px 0;color:{title_color};font-size:22px;'
             f'font-weight:700;">{slide.title}</h2>',
             # 元信息行
-            f'<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">',
+            '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">',
             f'<span style="background:{theme_colors["accent"]};color:white;'
             f'font-size:12px;font-weight:600;padding:3px 10px;border-radius:12px;">'
             f'第 {slide.page} 页</span>',
             f'<span style="background:{layout_color}20;color:{layout_color};'
             f'font-size:12px;padding:3px 10px;border-radius:12px;">'
             f'{layout_label}</span>',
-            f'</div></div>',  # 关闭元信息行和标题区
+            '</div></div>',  # 关闭元信息行和标题区
 
             # 内容区
-            f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">',
+            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">',
 
             # 左侧：要点列表
             f'<div style="background:{card_bg};border-radius:12px;padding:20px;'

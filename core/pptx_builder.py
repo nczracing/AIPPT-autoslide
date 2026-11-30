@@ -600,7 +600,9 @@ class PPTXBuilder:
         """流程母题：路径节点 + 连线（折线走向）。"""
         shapes = []
         accent = self._shift_color(theme["accent_color"], rng.randint(-15, 15))
-        deco = self._shift_color(theme["deco_color"], rng.randint(-15, 15))
+        # 变量本身未使用，但这次调用会推进 rng：每页装饰由固定种子生成，
+        # 删除会改变后续随机序列并让已有成品的装饰外观变化，故保留。
+        deco = self._shift_color(theme["deco_color"], rng.randint(-15, 15))  # noqa: F841
         pts = [
             (9.8, 6.4), (10.9, 5.7), (12.0, 6.0),
         ]

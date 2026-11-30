@@ -3,7 +3,6 @@
 支持文件日志和控制台日志
 """
 import logging
-import sys
 from pathlib import Path
 from datetime import datetime
 

@@ -155,7 +155,7 @@ sys.excepthook = _global_excepthook
 try:
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import qInstallMessageHandler, QtMsgType
-    from utils.logger import setup_logger  # 保留兼容；本文件使用 bootstrap 根日志
+    from utils.logger import setup_logger  # noqa: F401  保留兼容；本文件使用 bootstrap 根日志
     from ui.main_window import MainWindow
     from ui.theme import apply_theme
 except Exception as e:

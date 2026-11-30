@@ -1,0 +1,11 @@
+# 静态检查配置：python -m ruff check .
+exclude = ["build", "dist", "logs", ".venv", "venv"]
+
+[lint]
+# F: pyflakes（未使用导入/变量、未定义名）  E9: 语法错误
+# B: bugbear（含 raise ... from）          PLE: pylint 错误级规则
+select = ["F", "E9", "B", "PLE"]
+
+[lint.per-file-ignores]
+# 测试里为了方便会重复导入、在函数内导入
+"tests/*" = ["F401", "F841", "B"]

@@ -12,7 +12,6 @@
 import logging
 import re
 from pathlib import Path
-from typing import Tuple
 
 logger = logging.getLogger("autoslide")
 
@@ -54,19 +53,19 @@ def _parse_pdf(path: Path) -> str:
     try:
         from PyPDF2 import PdfReader
     except ImportError:
-        raise ValueError("PDF 解析需要 PyPDF2，请确认依赖已安装")
+        raise ValueError("PDF 解析需要 PyPDF2，请确认依赖已安装") from None
 
     try:
         reader = PdfReader(str(path))
     except Exception as e:
-        raise ValueError(f"PDF 打开失败（可能已损坏）: {e}")
+        raise ValueError(f"PDF 打开失败（可能已损坏）: {e}") from e
 
     # 加密文件检查
     if reader.is_encrypted:
         try:
             reader.decrypt("")
         except Exception:
-            raise ValueError("PDF 已加密，无法读取")
+            raise ValueError("PDF 已加密，无法读取") from None
 
     pages = []
     total_chars = 0
