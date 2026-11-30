@@ -74,7 +74,7 @@ class Settings:
                 "default_pages": 10,
                 "font_family": "Microsoft YaHei",
                 "enable_images": True,
-                # 图像生成服务：agnes（推荐，免费高清）/ openai / custom
+                # 图像生成服务：agnes / openai / custom
                 "image_provider": "agnes",
                 "image_model": "agnes-image-2.1-flash",
                 "image_base_url": "https://apihub.agnes-ai.com/v1",

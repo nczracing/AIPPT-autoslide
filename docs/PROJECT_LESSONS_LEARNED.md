@@ -416,12 +416,6 @@ self.client = OpenAI(api_key=..., base_url=..., timeout=120.0)  # float 总超�
 4. **三级降级**——AI 生图 → 兜底图（`Pillow`）→ None（PPTX 构建器优雅跳过）
 5. **Key 优先级链**：`image_api_key > ai.api_key > env AGNES_API_KEY`——支持配置文件 + 环境变量兜底
 
-### 推荐用户使用 Agnes AI
-- 官网/注册入口：https://agnes-ai.com/
-- API 平台：https://apihub.agnes-ai.com（OpenAI 兼容）
-- 文档：https://agnes-ai.com/doc/overview
-- 优势：完全免费、约 10s 出图、高信息密度与复杂版式表现强
-
 ### 问题3：配置字段迁移残留旧值（Claude 第 14 轮审查 P1/P2）
 - 新增 `image_provider` 枚举字段时，用户旧配置里没有该字段或残留了 `"dall-e-3"` 等旧模型名；若直接用 `ppt_cfg.get("image_provider", "agnes")`，旧值 `"dall-e-3"` 会走不到 agnes 分支，界面下拉框也显示"自定义"与配置不一致。
 - **修复（白名单归一化）**：
