@@ -298,23 +298,33 @@ class GeneratorWidget(QWidget):
         # existing 在每次迭代后都要累加新内容，避免多选文件时前一个被后一个覆盖
         existing = self.context_input.toPlainText().strip()
 
+        skipped = []
+
         for f in files:
+            name = Path(f).name
+            marker = f'=== 来源: {name} ==='
+            # 同名文件已加载过则跳过，避免重复上传导致 Prompt 内容翻倍
+            if marker in existing:
+                skipped.append(name)
+                continue
             try:
                 text = parse_reference_file(f)
-                name = Path(f).name
-                parsed_names.append(name)
-                # 带来源标注，便于 AI 区分不同文件内容；existing 累加，保留已加载文件
-                existing = (existing + '\n\n' if existing else '') + f'=== 来源: {name} ===\n{text}'
-                self.context_input.setPlainText(existing)
             except ValueError as e:
-                errors.append(str(e))
+                errors.append(f'{name}: {e}')
+                continue
+            parsed_names.append(name)
+            # 带来源标注，便于 AI 区分不同文件内容；existing 累加，保留已加载文件
+            existing = (existing + '\n\n' if existing else '') + f'{marker}\n{text}'
 
         if parsed_names:
+            self.context_input.setPlainText(existing)  # 循环结束后一次性写入
             self.uploaded_label.setText(
                 f'已加载: {", ".join(parsed_names)}'
                 + (f'（{len(errors)}个失败）' if errors else '')
+                + (f'（{len(skipped)}个已存在，已跳过）' if skipped else '')
             )
-            self.context_input.setPlainText(self.context_input.toPlainText())  # 刷新
+        elif skipped and not errors:
+            self.uploaded_label.setText(f'已存在，已跳过: {", ".join(skipped)}')
         if errors:
             QMessageBox.warning(self, '解析提示', '\n'.join(errors))
 

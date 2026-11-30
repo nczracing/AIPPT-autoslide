@@ -5,10 +5,15 @@ AI客户端封装
 """
 import ast
 import json
+import logging
 import re
+import time
 from typing import Optional
+
 from openai import OpenAI
 from settings_module import get_settings
+
+logger = logging.getLogger("autoslide")
 
 
 class AIClient:
@@ -78,10 +83,37 @@ class AIClient:
         try:
             if stream:
                 return self._stream_chat(messages, model, temperature, max_tokens)
-            else:
-                return self._chat(messages, model, temperature, max_tokens, response_format)
+            return self._with_retry(
+                lambda: self._chat(messages, model, temperature, max_tokens, response_format)
+            )
         except Exception as e:
             raise RuntimeError(f"AI调用失败: {e}")
+
+    # 可重试的临时性故障：限流/超时/连接中断/服务端 5xx；401/400 等确定性错误不重试
+    MAX_RETRIES = 2
+    RETRY_BASE_DELAY = 1.5
+
+    @classmethod
+    def _is_retryable(cls, exc: Exception) -> bool:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return status in (408, 409, 429) or status >= 500
+        name = type(exc).__name__
+        return name in ("APITimeoutError", "APIConnectionError", "RateLimitError",
+                        "InternalServerError", "TimeoutError", "ConnectionError")
+
+    def _with_retry(self, func):
+        """指数退避重试临时性错误，确定性错误立即抛出。"""
+        delay = self.RETRY_BASE_DELAY
+        for attempt in range(self.MAX_RETRIES + 1):
+            try:
+                return func()
+            except Exception as e:
+                if attempt >= self.MAX_RETRIES or not self._is_retryable(e):
+                    raise
+                logger.warning("AI 请求失败（第%d次），%.1fs 后重试: %s", attempt + 1, delay, e)
+                time.sleep(delay)
+                delay *= 2
 
     def _chat(self, messages, model, temperature, max_tokens, response_format=None) -> str:
         """非流式聊天"""
@@ -94,7 +126,9 @@ class AIClient:
         if response_format:
             kwargs["response_format"] = response_format
         response = self.client.chat.completions.create(**kwargs)
-        return response.choices[0].message.content
+        if not response.choices:
+            raise ValueError("AI返回为空（choices 为空）")
+        return response.choices[0].message.content or ""
 
     def _stream_chat(
         self, messages, model, temperature, max_tokens
@@ -108,8 +142,12 @@ class AIClient:
             stream=True,
         )
         for chunk in stream:
-            if chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+            # 部分兼容服务会发送 choices 为空的心跳/用量 chunk
+            if not chunk.choices:
+                continue
+            content = chunk.choices[0].delta.content
+            if content:
+                yield content
 
     def generate_json(
         self,
@@ -180,6 +218,9 @@ class AIClient:
                 result = json.loads(cand)
                 if isinstance(result, dict):
                     return result
+                if isinstance(result, list):
+                    # 模型直接返回幻灯片数组时包装为统一结构
+                    return {"slides": result}
             except (json.JSONDecodeError, ValueError):
                 pass
             # ast.literal_eval 兜底（兼容单引号、Python 风格字典）
@@ -187,6 +228,8 @@ class AIClient:
                 result = ast.literal_eval(cand)
                 if isinstance(result, dict):
                     return result
+                if isinstance(result, list):
+                    return {"slides": result}
             except (ValueError, SyntaxError, TypeError):
                 pass
 

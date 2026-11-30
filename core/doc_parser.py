@@ -69,7 +69,12 @@ def _parse_pdf(path: Path) -> str:
             raise ValueError("PDF 已加密，无法读取")
 
     pages = []
+    total_chars = 0
     for i, page in enumerate(reader.pages, 1):
+        # 已超过注入上限则不再提取后续页（大 PDF 提取很慢，且结果会被截断）
+        if total_chars > MAX_FILE_CHARS:
+            logger.info("PDF 文本已超上限，跳过第 %d 页起的提取: %s", i, path.name)
+            break
         try:
             page_text = page.extract_text() or ""
         except Exception:
@@ -78,6 +83,7 @@ def _parse_pdf(path: Path) -> str:
         if page_text:
             # 页数标注帮助 AI 理解原文结构
             pages.append(f"[第{i}页]\n{page_text}")
+            total_chars += len(page_text)
 
     if not pages:
         raise ValueError(
@@ -91,11 +97,22 @@ def _parse_pdf(path: Path) -> str:
 
 def _parse_markdown(path: Path) -> str:
     """读取 Markdown 并清理标记语法，保留可读结构与层级。"""
-    raw = path.read_text(encoding="utf-8", errors="ignore")
+    raw = _read_text_auto(path)
     text = _clean_markdown(raw)
     if not text.strip():
         raise ValueError("Markdown 无有效内容")
     return text
+
+
+def _read_text_auto(path: Path) -> str:
+    """按 UTF-8(BOM) → GB18030 顺序尝试解码，避免中文 Windows 下 GBK 文件被丢字。"""
+    data = path.read_bytes()
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
 
 
 def _clean_markdown(text: str) -> str:
@@ -130,7 +147,9 @@ def _clean_markdown(text: str) -> str:
         out = re.sub(r"^#{1,6}\s*", "", out)
         # 加粗/斜体标记去除
         out = re.sub(r"(\*\*|__)(.*?)\1", r"\2", out)
-        out = re.sub(r"(\*|_)(.*?)\1", r"\2", out)
+        # 斜体：下划线仅在词边界处生效，避免 snake_case 标识符被吞掉下划线
+        out = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\1", out)
+        out = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"\1", out)
         # 链接 [text](url) → text
         out = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", out)
         # 行内代码 `code` → code
