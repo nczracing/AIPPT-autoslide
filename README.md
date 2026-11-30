@@ -27,7 +27,9 @@ python main.py
 ## ✨ 功能特性
 
 - 🎯 自然语言生成PPT大纲和内容
-- 🔧 多AI后端支持（OpenAI/Anthropic/本地模型）
+- 📚 上传参考资料（PDF / Word .docx / Markdown / TXT），内容按来源均衡注入
+- 📑 页数较多时自动分批生成，输出被截断也能恢复并补齐
+- 🔧 支持 OpenAI 兼容接口（OpenAI / DeepSeek / Azure OpenAI / 自定义地址，如本地模型网关）
 - ⚙️ 可视化配置界面
 - 📄 导出标准.pptx格式
 - 🎨 多种主题模板（学术/商务/创意）
@@ -179,7 +181,7 @@ configs/settings.json
 
 ```bash
 # 运行全套回归测试
-python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退/并发与取消/Key 加密/界面流程/设置页测试连接，无需 Key，17 项）
+python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退/并发与取消/Key 加密/界面流程/设置页测试连接，无需 Key，18 项）
 python -m ruff check .          # 静态检查（配置见 ruff.toml，需 requirements-dev.txt）
 python tests/_test_layout.py    # 布局验证（12场景）
 python tests/_test_export.py    # 导出验证（5项）

@@ -340,6 +340,81 @@ def test_pdf_parsing():
     assert "Alpha" in text and "Beta" in text, text
 
 
+def test_docx_txt_and_encrypted_pdf():
+    """Word(.docx)/TXT 解析（仅标准库）；加密 PDF 给出准确提示而不是误报"扫描件"。"""
+    import zipfile
+
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body = (
+        f'<w:document xmlns:w="{W}"><w:body>'
+        '<w:p><w:r><w:t>人工智能概述</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        '<w:r><w:t>要点 A</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>续</w:t></w:r></w:p>'
+        '<w:p></w:p>'
+        '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>单元格1</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:p><w:r><w:t>R&amp;D &lt;x&gt;</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+        '</w:body></w:document>'
+    )
+    with tempfile.TemporaryDirectory() as d:
+        docx = Path(d) / "ref.docx"
+        with zipfile.ZipFile(docx, "w") as zf:
+            zf.writestr("word/document.xml", body)
+        text = parse_reference_file(str(docx))
+        assert text.splitlines() == ["人工智能概述", "• 要点 A\t续", "单元格1", "R&D <x>"], text.splitlines()
+
+        bad = Path(d) / "bad.docx"
+        bad.write_bytes(b"not a zip")
+        for p, expect in ((bad, "无法打开"),):
+            try:
+                parse_reference_file(str(p))
+            except ValueError as e:
+                assert expect in str(e), str(e)
+            else:
+                raise AssertionError("损坏的 docx 应抛 ValueError")
+        empty = Path(d) / "empty.docx"
+        with zipfile.ZipFile(empty, "w") as zf:
+            zf.writestr("word/document.xml", f'<w:document xmlns:w="{W}"><w:body/></w:document>')
+        try:
+            parse_reference_file(str(empty))
+        except ValueError as e:
+            assert "无有效文本" in str(e)
+        else:
+            raise AssertionError("空文档应抛 ValueError")
+
+        gbk = Path(d) / "note.txt"
+        gbk.write_bytes("中文笔记：第一点\n第二点".encode("gb18030"))
+        assert parse_reference_file(str(gbk)).startswith("中文笔记")
+
+        legacy = Path(d) / "x.doc"
+        legacy.write_bytes(b"\xd0\xcf\x11\xe0")
+        try:
+            parse_reference_file(str(legacy))
+        except ValueError as e:
+            assert "不支持" in str(e) and ".docx" in str(e)
+        else:
+            raise AssertionError("旧版 .doc 应提示不支持")
+
+        # 加密 PDF（空密码打不开）：应提示"已加密"，而不是"可能是扫描件"
+        try:
+            from PyPDF2 import PdfReader, PdfWriter
+            w = PdfWriter()
+            w.add_blank_page(200, 200)
+            w.encrypt("secret")
+            enc = Path(d) / "enc.pdf"
+            with open(enc, "wb") as f:
+                w.write(f)
+            assert PdfReader(str(enc)).is_encrypted
+        except Exception as e:  # 缺 cryptography 等：无法构造样本则跳过这一项
+            print(f"  (跳过加密 PDF 样本: {e})")
+        else:
+            try:
+                parse_reference_file(str(enc))
+            except ValueError as e:
+                assert "加密" in str(e) and "扫描" not in str(e), str(e)
+            else:
+                raise AssertionError("加密 PDF 应抛 ValueError")
+
+
 def _qapp():
     """进程内唯一的 QApplication（QWidget 与 QThread 测试共用）。"""
     from PyQt6.QtWidgets import QApplication

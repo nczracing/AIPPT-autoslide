@@ -271,9 +271,9 @@ class GeneratorWidget(QWidget):
         ctx_label.setObjectName('fieldLabel')
         layout.addWidget(ctx_label)
 
-        # 上传参考文件按钮（PDF / MD）
+        # 上传参考文件按钮（PDF / Word / MD / TXT）
         upload_layout = QHBoxLayout()
-        self.upload_btn = QPushButton('上传参考文件 (PDF / MD)')
+        self.upload_btn = QPushButton('上传参考文件 (PDF / Word / MD / TXT)')
         self.upload_btn.setObjectName('secondaryBtn')
         self.upload_btn.setCursor(self.cursor())
         self.upload_btn.clicked.connect(self.upload_reference_files)
@@ -287,7 +287,7 @@ class GeneratorWidget(QWidget):
         self.context_input = QTextEdit()
         self.context_input.setPlaceholderText(
             '在此粘贴背景材料以帮助理解内容，例如：要点、数据、资料片段、希望强调的内容等\n'
-            '（自由文本，非必填，最长约 12000 字，超出会按来源均衡截取）。也可点击上方按钮上传 PDF/MD 文件自动填入。\n'
+            '（自由文本，非必填，最长约 12000 字，超出会按来源均衡截取）。也可点击上方按钮上传 PDF / Word(.docx) / Markdown / TXT 文件自动填入。\n'
             'AI 会参考这些材料来丰富正文内容，但不会自动追加额外页面。'
         )
         self.context_input.setFixedHeight(90)
@@ -347,12 +347,12 @@ class GeneratorWidget(QWidget):
         layout.addLayout(btn_layout)
 
     def upload_reference_files(self):
-        """选择并解析参考文件（PDF/MD），解析结果追加到参考材料输入框。"""
+        """选择并解析参考文件（PDF/Word/MD/TXT），解析结果追加到参考材料输入框。"""
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            '选择参考文件 (PDF / MD)',
+            '选择参考文件 (PDF / Word / MD / TXT)',
             '',
-            '参考文件 (*.pdf *.md *.markdown);;PDF (*.pdf);;Markdown (*.md *.markdown)',
+            '参考文件 (*.pdf *.docx *.md *.markdown *.txt);;PDF (*.pdf);;Word (*.docx);;Markdown (*.md *.markdown);;文本 (*.txt)',
         )
         if not files:
             return
