@@ -1,4 +1,4 @@
-﻿# AutoSlide - AI自动化PPT制作系统
+# AutoSlide - AI自动化PPT制作系统
 
 ![Python 3.13+](https://img.shields.io/badge/python-3.13+-blue.svg)
 ![PyQt6](https://img.shields.io/badge/PyQt-6.5+-green.svg)
