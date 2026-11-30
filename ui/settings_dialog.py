@@ -81,9 +81,9 @@ class SettingsDialog(QDialog):
         self.enable_images_check = QCheckBox('自动生成插图（AI 配图，失败自动跳过）')
         ppt_layout.addRow('插图:', self.enable_images_check)
 
-        # === 图像生成服务配置（默认推荐 Agnes AI） ===
+        # === 图像生成服务配置 ===
         self.image_provider_combo = QComboBox()
-        self.image_provider_combo.addItems(['Agnes AI（推荐，免费高清）', 'OpenAI', '自定义'])
+        self.image_provider_combo.addItems(['Agnes AI', 'OpenAI', '自定义'])
         self.image_provider_combo.currentIndexChanged.connect(self.on_image_provider_changed)
         ppt_layout.addRow('图像服务:', self.image_provider_combo)
 
@@ -101,17 +101,8 @@ class SettingsDialog(QDialog):
         ppt_layout.addRow('图像 API 密钥 (API Key):', self.image_api_key_input)
 
         self.image_size_combo = QComboBox()
-        self.image_size_combo.addItems(['1024x768（横版，推荐）', '1024x1024（方形）'])
+        self.image_size_combo.addItems(['1024x768（横版）', '1024x1024（方形）'])
         ppt_layout.addRow('图像尺寸:', self.image_size_combo)
-
-        self.agnes_hint = QLabel(
-            '推荐 Agnes AI：完全免费、约 10 秒出图、高信息密度与复杂版式表现强。\n'
-            '注册入口：https://agnes-ai.com/\n'
-            'API 平台（OpenAI 兼容）：https://apihub.agnes-ai.com'
-        )
-        self.agnes_hint.setWordWrap(True)
-        self.agnes_hint.setStyleSheet('color: #1e9e5a; font-size: 12px;')
-        ppt_layout.addRow('', self.agnes_hint)
 
         ppt_group.setLayout(ppt_layout)
         layout.addWidget(ppt_group)
@@ -236,7 +227,7 @@ class SettingsDialog(QDialog):
             QMessageBox.information(
                 self,
                 '保存成功',
-                f'✅ 配置已保存！\n\n下次启动时会自动加载。\n\n配置文件位置：\n{self.settings.get_config_path()}'
+                f'配置已保存！\n\n下次启动时会自动加载。\n\n配置文件位置：\n{self.settings.get_config_path()}'
             )
             self.accept()
         else:
@@ -262,6 +253,6 @@ class SettingsDialog(QDialog):
         try:
             client = AIClient()
             resp = client.chat([{'role': 'user', 'content': 'Hi'}], max_tokens=10)
-            QMessageBox.information(self, '连接成功', f'✅ API连接正常！\n\n响应摘要:\n{resp[:100]}')
+            QMessageBox.information(self, '连接成功', f'API连接正常！\n\n响应摘要:\n{resp[:100]}')
         except Exception as e:
-            QMessageBox.critical(self, '连接失败', f'❌ API连接异常：\n{str(e)}')
+            QMessageBox.critical(self, '连接失败', f'API连接异常：\n{str(e)}')

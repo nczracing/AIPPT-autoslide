@@ -9,8 +9,14 @@
 ### 安装依赖
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt        # 运行依赖
+pip install -r requirements-dev.txt    # 开发/打包依赖（含 PyInstaller）
 ```
+
+### 配置 API Key
+
+复制 `configs/settings.example.json` 为 `configs/settings.json`，或直接在应用「设置」中填写。
+`configs/settings.json` 已加入 `.gitignore`，不会被提交。
 
 ### 运行
 
@@ -75,7 +81,8 @@ ISCC.exe autoslide_setup.iss
 ```
 autoslide/
 ├── main.py                 # 主入口
-├── requirements.txt        # Python 依赖（PyQt6, python-pptx, Pillow, lxml, openai）
+├── requirements.txt        # 运行依赖（PyQt6, python-pptx, Pillow, openai, PyPDF2）
+├── requirements-dev.txt    # 开发/打包依赖（含 PyInstaller）
 ├── configs/                # 运行时配置（settings.json，不含敏感Key）
 ├── core/                   # 核心逻辑
 │   ├── ai_client.py        # AI接口封装（支持多provider）
@@ -167,6 +174,7 @@ configs/settings.json
 
 ```bash
 # 运行全套回归测试
+python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退，无需 Key）
 python tests/_test_layout.py    # 布局验证（12场景）
 python tests/_test_export.py    # 导出验证（5项）
 python tests/_verify_anim.py    # 动画XML合法性验证
@@ -183,4 +191,4 @@ MIT License
 ---
 
 **维护者**: NCZ Racing  
-**最后更新**: 2026-09-06
+**最后更新**: 2026-11-30

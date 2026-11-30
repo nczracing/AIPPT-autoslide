@@ -3,13 +3,16 @@
 Prompt构建器
 负责生成调用AI的提示词
 """
+import re
 
 
 class PromptBuilder:
     """Prompt构建器"""
 
     # 用户输入的长度上限，防止超长材料撑爆 Prompt / 稀释有效信息
-    MAX_CONTEXT_CHARS = 4000
+    # 参考资料注入上限：与 doc_parser.MAX_FILE_CHARS(单文件 12000) 对齐，
+    # 否则用户上传的资料会被过度截断
+    MAX_CONTEXT_CHARS = 12000
     MAX_REFERENCES_CHARS = 2000
 
     OUTLINE_PROMPT_TEMPLATE = """You are a professional presentation content creator. Create rich, substantive PPT content for the following topic.
@@ -144,7 +147,10 @@ Output complete content in JSON format."""
         if not ctx:
             return ""
         if len(ctx) > PromptBuilder.MAX_CONTEXT_CHARS:
-            ctx = ctx[: PromptBuilder.MAX_CONTEXT_CHARS] + "\n...(参考材料过长，已截断)..."
+            # 截断时每个「=== 来源: xxx ===」章节平分额度，保证所有来源都能被 AI 看到
+            original_len = len(ctx)
+            ctx = PromptBuilder._truncate_context(ctx, PromptBuilder.MAX_CONTEXT_CHARS)
+            ctx += f"\n...(参考材料过长，原文共 {original_len} 字符，已按来源均衡截取)..."
         return (
             "Background reference material provided by the user "
             "(helps understand the intended content of this presentation):\n"
@@ -166,6 +172,61 @@ Output complete content in JSON format."""
             "(use the 'references' field for formal citations). Skip portions that "
             "are irrelevant to the topic."
         )
+
+    @staticmethod
+    def _truncate_context(ctx: str, limit: int) -> str:
+        """按 limit 截断 context：每个「=== 来源: xxx ===」章节平分额度。
+
+        - 每个来源保留完整标注 + 各自正文的开头部分，保证所有文件都被 AI 看到，
+          不会出现「只剩来源标注、正文全丢」或「后面的文件整个丢失」。
+        - 章节正文优先在段落/句子边界处截断。
+        - 来源标注之前的用户手写内容（前导文本）同样占一份额度。
+        """
+        if len(ctx) <= limit:
+            return ctx
+        marker_re = re.compile(r"=== 来源: .+? ===\n?")
+        matches = list(marker_re.finditer(ctx))
+        if not matches:
+            return PromptBuilder._cut_at_boundary(ctx, limit)
+
+        # 切成 (标注, 正文) 章节；标注之前的内容作为无标注的前导章节
+        sections = []
+        if matches[0].start() > 0:
+            sections.append(("", ctx[: matches[0].start()].strip("\n")))
+        for i, m in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(ctx)
+            sections.append((m.group(0), ctx[m.end():end].strip("\n")))
+
+        # 额度分配：标注必留；剩余额度按正文长度的「水位线」分配（短章节不浪费额度）
+        overhead = sum(len(h) for h, _ in sections) + 2 * (len(sections) - 1)
+        budget = max(limit - overhead, 100 * len(sections))
+        remaining = sorted(range(len(sections)), key=lambda i: len(sections[i][1]))
+        allowance = {}
+        for n, idx in enumerate(remaining):
+            share = budget // (len(remaining) - n)
+            used = min(len(sections[idx][1]), share)
+            allowance[idx] = used
+            budget -= used
+
+        parts = []
+        for idx, (header, body) in enumerate(sections):
+            if len(body) > allowance[idx]:
+                body = PromptBuilder._cut_at_boundary(body, allowance[idx]) + "\n...(本段已截断)..."
+            parts.append(header + body if header.endswith("\n") or not header else header + "\n" + body)
+        return "\n\n".join(parts)
+
+    @staticmethod
+    def _cut_at_boundary(text: str, limit: int) -> str:
+        """在 limit 之内尽量于段落/句末截断（距上限不超过 20% 时才回退到边界）。"""
+        if len(text) <= limit:
+            return text
+        cut = text[:limit]
+        floor = int(limit * 0.8)
+        for seps in ("\n\n", "\n", "。", "！", "？", ". "):
+            pos = cut.rfind(seps)
+            if pos >= floor:
+                return cut[: pos + len(seps)].rstrip()
+        return cut
 
     def build_content_prompt(self, outline: dict) -> str:
         """构建内容扩写Prompt"""

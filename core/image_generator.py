@@ -229,7 +229,18 @@ class ImageGenerator:
                 if sz not in chain:
                     chain.append(sz)
             for attempt, sz in enumerate(chain):
-                result = self._request_image(image_prompt, model, provider, sz)
+                try:
+                    result = self._request_image(image_prompt, model, provider, sz)
+                except Exception as e:
+                    status = getattr(e, "status_code", None)
+                    if status in (401, 403):
+                        # Key 无效/无权限：后续所有页都会失败，直接停用 AI 出图走兜底
+                        logger.warning("图像 API 鉴权失败(%s)，本次会话停用 AI 出图: %s", status, e)
+                        self.client = None
+                        return None
+                    # 尺寸被拒(400)/限流/瞬时错误：换下一个候选尺寸继续
+                    logger.warning("尺寸 %s 请求失败，尝试下一候选: %s", sz, e)
+                    continue
                 if result:
                     saved = self._save_image_result(result, output_dir, filename_prefix)
                     if saved:

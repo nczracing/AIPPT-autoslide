@@ -1,4 +1,4 @@
-# AutoSlide 项目 - 双审查机制执行报告（修订版）
+﻿# AutoSlide 项目 - 双审查机制执行报告（修订版）
 
 ## 执行概览
 
@@ -298,21 +298,6 @@ ModuleNotFoundError。
 ✓ exe 重新打包成功（59.4 MB，1 分 6 秒），冒烟测试启动正常、进入事件循环
   日志文件 autoslide_20260903_132214.log 正常生成
 ```
-
-### 推荐用户使用 Agnes AI
-- **官网/注册入口**：https://agnes-ai.com/
-- **API 平台**：https://apihub.agnes-ai.com（OpenAI 兼容格式）
-- **文档**：https://agnes-ai.com/doc/overview
-- **文生图端点**：`POST /v1/images/generations`
-  ```bash
-  curl https://apihub.agnes-ai.com/v1/images/generations \
-    -H "Authorization: Bearer YOUR_API_KEY" \
-    -d '{"model":"agnes-image-2.1-flash","prompt":"...","size":"1024x768",
-         "extra_body":{"response_format":"url"}}'
-  # 返回 data[0].url（图片 URL 有时效，需立即下载）
-  ```
-- **优势**：完全免费、约 10s 出图、高信息密度与复杂版式表现强（Agnes Image 2.1 Flash
-  设计重点）；国内网络自动切到 `apihub.agnes-ai.cn` 容灾端点
 
 ### Claude 审查状态
 第 14 轮 Claude 审查已完成，结论：核心功能正确落地并验证，但存在 P1×2、P2×2、P3×2。

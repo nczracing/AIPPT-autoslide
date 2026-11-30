@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 # Add project path
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 def test_imports():
     """Test module imports"""

@@ -9,7 +9,7 @@ def install_dependencies():
     """Install dependencies"""
     print('Installing dependencies...')
     
-    requirements_path = Path(__file__).parent / 'requirements.txt'
+    requirements_path = Path(__file__).resolve().parent.parent / 'requirements.txt'
     
     try:
         subprocess.check_call([
