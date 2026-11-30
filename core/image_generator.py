@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -61,25 +62,46 @@ class ImageGenerator:
         if self.client is None:
             self._connect()
 
+    @staticmethod
+    def _host(url: str) -> str:
+        from urllib.parse import urlparse
+        try:
+            return (urlparse(url.strip()).hostname or "").lower()
+        except ValueError:
+            return ""
+
+    @classmethod
+    def resolve_image_api_key(cls, ai_config: dict, ppt_cfg: dict, image_base_url: str):
+        """确定图像接口使用的 Key，返回 (key, 来源)。
+
+        优先级：专用 image_api_key > 文本模型 Key（仅当两者指向同一主机）>
+        环境变量 AGNES_API_KEY（仅当图像接口是 agnes-ai.com）。
+        安全：文本模型 Key 绝不发送给不同主机（例如用户只配了 OpenAI/DeepSeek 的 Key，
+        而图像接口默认是 Agnes）——否则会把凭据泄露给用户从未配置过的第三方服务。
+        """
+        image_key = (ppt_cfg.get("image_api_key") or "").strip()
+        if image_key:
+            return image_key, "image_api_key"
+        ai_key = (ai_config.get("api_key") or "").strip()
+        ai_base = ai_config.get("base_url") or "https://api.openai.com/v1"
+        if ai_key:
+            image_host = cls._host(image_base_url)
+            if image_host and image_host == cls._host(ai_base):
+                return ai_key, "ai.api_key（同一服务）"
+            logger.info("图像接口(%s)与文本模型接口(%s)不是同一服务，不复用文本模型 Key",
+                        image_host or "?", cls._host(ai_base) or "?")
+        env_key = os.environ.get("AGNES_API_KEY", "").strip()
+        host = cls._host(image_base_url)
+        if env_key and (host == "agnes-ai.com" or host.endswith(".agnes-ai.com")):
+            return env_key, "env AGNES_API_KEY"  # Agnes 的 Key 只发给 Agnes
+        return "", ""
+
     def _connect(self):
         """建立图像客户端；无 Key 或连接失败时保持 None，走兜底。"""
         config = self.settings.get_ai_config()
         ppt_cfg = self.settings.get_ppt_config()
-        # 图像 API Key 优先级：ppt.image_api_key > ai.api_key > 环境变量 AGNES_API_KEY
-        api_key = (
-            ppt_cfg.get("image_api_key", "")
-            or config.get("api_key", "")
-            or os.environ.get("AGNES_API_KEY", "")
-        )
-        if ppt_cfg.get("image_api_key", ""):
-            key_source = "image_api_key"
-        elif config.get("api_key", ""):
-            key_source = "ai.api_key"
-        elif os.environ.get("AGNES_API_KEY", ""):
-            key_source = "env AGNES_API_KEY"
-        else:
-            key_source = ""
         base_url = ppt_cfg.get("image_base_url", "") or "https://apihub.agnes-ai.com/v1"
+        api_key, key_source = self.resolve_image_api_key(config, ppt_cfg, base_url)
         if not api_key:
             logger.info("未配置图像 API Key，将使用本地示意图兜底")
             return
@@ -119,7 +141,7 @@ class ImageGenerator:
         if not image_prompt and not slide_title:
             return None
 
-        output_dir = Path(output_dir) if output_dir else self._session_dir()
+        output_dir = Path(output_dir) if output_dir else self._instance_session_dir()
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # 1) AI 图像优先（按布局请求匹配比例）
@@ -141,6 +163,20 @@ class ImageGenerator:
                 os.environ.get("TEMP") or os.environ.get("TMP") or Path.home()
             ) / "AutoSlide" / "images"
         return cls._IMAGES_ROOT
+
+    _session_path = None
+    _session_lock = threading.Lock()
+
+    def _instance_session_dir(self) -> Path:
+        """同一个 ImageGenerator 实例（=一次生成）内复用同一个会话目录。
+
+        旧实现每张图都新建一个会话目录并触发一次旧目录清理，一次生成会留下
+        N 个目录；并发出图时还需要线程安全，所以加锁懒创建。
+        """
+        with self._session_lock:
+            if self._session_path is None:
+                self._session_path = self._session_dir()
+            return self._session_path
 
     @classmethod
     def _session_dir(cls) -> Path:
@@ -230,7 +266,7 @@ class ImageGenerator:
                     chain.append(sz)
             for attempt, sz in enumerate(chain):
                 try:
-                    result = self._request_image(image_prompt, model, provider, sz)
+                    result = self._request_image_with_backoff(image_prompt, model, provider, sz)
                 except Exception as e:
                     status = getattr(e, "status_code", None)
                     if status in (401, 403):
@@ -238,7 +274,11 @@ class ImageGenerator:
                         logger.warning("图像 API 鉴权失败(%s)，本次会话停用 AI 出图: %s", status, e)
                         self.client = None
                         return None
-                    # 尺寸被拒(400)/限流/瞬时错误：换下一个候选尺寸继续
+                    if self._is_transient(e):
+                        # 限流/服务端故障已退避重试仍失败：换尺寸无济于事，直接走本地兜底
+                        logger.warning("尺寸 %s 退避重试后仍失败，放弃 AI 出图: %s", sz, e)
+                        return None
+                    # 尺寸被拒(400)等确定性错误：换下一个候选尺寸继续
                     logger.warning("尺寸 %s 请求失败，尝试下一候选: %s", sz, e)
                     continue
                 if result:
@@ -264,6 +304,30 @@ class ImageGenerator:
             path.write_bytes(base64.b64decode(raw))
             logger.info("AI 插图生成成功(b64): %s", path.name)
         return str(path)
+
+    # 限流/服务端瞬时错误：对同一尺寸退避重试（并发出图时 429 较常见，立刻换尺寸只会继续撞限流）。
+    # 超时不重试（单次已等待 120s）；400 等确定性错误交给上层换尺寸。
+    TRANSIENT_RETRIES = 2
+    TRANSIENT_BASE_DELAY = 2.0
+
+    @staticmethod
+    def _is_transient(exc: Exception) -> bool:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return status == 429 or status >= 500
+        return type(exc).__name__ in ("RateLimitError", "InternalServerError", "APIConnectionError")
+
+    def _request_image_with_backoff(self, image_prompt, model, provider, size):
+        delay = self.TRANSIENT_BASE_DELAY
+        for attempt in range(self.TRANSIENT_RETRIES + 1):
+            try:
+                return self._request_image(image_prompt, model, provider, size)
+            except Exception as e:
+                if attempt >= self.TRANSIENT_RETRIES or not self._is_transient(e):
+                    raise
+                logger.warning("图像请求瞬时失败（第%d次），%.1fs 后重试: %s", attempt + 1, delay, e)
+                time.sleep(delay)
+                delay *= 2
 
     def _request_image(self, image_prompt, model, provider, size):
         """单次图像请求：成功返回本地路径，失败返回 None。"""

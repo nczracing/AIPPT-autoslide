@@ -12,7 +12,6 @@
 import logging
 import re
 from pathlib import Path
-from typing import Tuple
 
 logger = logging.getLogger("autoslide")
 
@@ -36,8 +35,12 @@ def parse_reference_file(file_path: str) -> str:
         text = _parse_pdf(path)
     elif suffix in (".md", ".markdown"):
         text = _parse_markdown(path)
+    elif suffix == ".txt":
+        text = _read_text_auto(path)
+    elif suffix == ".docx":
+        text = _parse_docx(path)
     else:
-        raise ValueError(f"不支持的文件类型: {suffix}（仅支持 .pdf / .md）")
+        raise ValueError(f"不支持的文件类型: {suffix}（支持 .pdf / .docx / .md / .txt）")
 
     text = text.strip()
     if not text:
@@ -54,19 +57,22 @@ def _parse_pdf(path: Path) -> str:
     try:
         from PyPDF2 import PdfReader
     except ImportError:
-        raise ValueError("PDF 解析需要 PyPDF2，请确认依赖已安装")
+        raise ValueError("PDF 解析需要 PyPDF2，请确认依赖已安装") from None
 
     try:
         reader = PdfReader(str(path))
     except Exception as e:
-        raise ValueError(f"PDF 打开失败（可能已损坏）: {e}")
+        raise ValueError(f"PDF 打开失败（可能已损坏）: {e}") from e
 
     # 加密文件检查
     if reader.is_encrypted:
         try:
-            reader.decrypt("")
+            # 空密码解密失败时 PyPDF2 返回 0（NOT_DECRYPTED）而不是抛异常
+            decrypted = int(reader.decrypt(""))
         except Exception:
-            raise ValueError("PDF 已加密，无法读取")
+            decrypted = 0
+        if decrypted == 0:
+            raise ValueError("PDF 已加密（需要密码），无法读取；请先解除加密再上传") from None
 
     pages = []
     total_chars = 0
@@ -93,6 +99,55 @@ def _parse_pdf(path: Path) -> str:
         )
 
     return "\n\n".join(pages)
+
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_MAX_DOCX_XML_BYTES = 30 * 1024 * 1024  # 防止异常/恶意压缩包解压后撑爆内存
+
+
+def _parse_docx(path: Path) -> str:
+    """提取 .docx 正文文本（仅标准库：docx 本质是 zip + XML），保留段落、表格单元格与列表层级。"""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            try:
+                info = zf.getinfo("word/document.xml")
+            except KeyError:
+                raise ValueError("不是有效的 Word 文档（缺少正文）") from None
+            if info.file_size > _MAX_DOCX_XML_BYTES:
+                raise ValueError("Word 文档正文过大，请拆分后再上传")
+            xml_bytes = zf.read(info)
+        root = ET.fromstring(xml_bytes)
+    except zipfile.BadZipFile:
+        raise ValueError("Word 文档无法打开（文件损坏，或是旧版 .doc 另存为 .docx 后再试）") from None
+    except ET.ParseError as e:
+        raise ValueError(f"Word 文档内容解析失败: {e}") from e
+
+    def para_text(p) -> str:
+        parts = []
+        for node in p.iter():
+            tag = node.tag
+            if tag == _W_NS + "t":
+                parts.append(node.text or "")
+            elif tag == _W_NS + "tab":
+                parts.append("\t")
+            elif tag in (_W_NS + "br", _W_NS + "cr"):
+                parts.append("\n")
+        return "".join(parts).strip()
+
+    lines = []
+    for p in root.iter(_W_NS + "p"):
+        text = para_text(p)
+        if not text:
+            continue
+        # 列表段落（带 numPr）加项目符号，帮助 AI 识别要点结构
+        ppr = p.find(_W_NS + "pPr")
+        if ppr is not None and ppr.find(_W_NS + "numPr") is not None:
+            text = "• " + text
+        lines.append(text)
+    return "\n".join(lines)
 
 
 def _parse_markdown(path: Path) -> str:

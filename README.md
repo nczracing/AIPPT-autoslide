@@ -27,14 +27,17 @@ python main.py
 ## ✨ 功能特性
 
 - 🎯 自然语言生成PPT大纲和内容
-- 🔧 多AI后端支持（OpenAI/Anthropic/本地模型）
+- 📚 上传参考资料（PDF / Word .docx / Markdown / TXT），内容按来源均衡注入
+- 📑 页数较多时自动分批生成，输出被截断也能恢复并补齐
+- 🔧 支持 OpenAI 兼容接口（OpenAI / DeepSeek / Azure OpenAI / 自定义地址，如本地模型网关）
 - ⚙️ 可视化配置界面
 - 📄 导出标准.pptx格式
 - 🎨 多种主题模板（学术/商务/创意）
 - 🌗 深色/浅色主题切换
-- 🖼️ 智能配图（AI生成 + Pillow 兜底）
+- 🖼️ 智能配图（AI生成 + Pillow 兜底，3 路并发出图）
+- ⏹️ 生成过程可随时取消
 - ✨ OOXML 合法动画（Transition + 入场动画）
-- 🔒 API Key安全存储
+- 🔒 API Key 加密存储（Windows DPAPI，仅当前用户可解密）
 - 📐 智能排版（图片防触底、横幅自适应）
 
 ## 📦 构建与安装
@@ -95,7 +98,7 @@ autoslide/
 │   ├── preview_widget.py   # 幻灯片卡片预览
 │   ├── theme.py            # 深/浅色主题切换
 │   └── generator_widget.py
-├── settings_module/        # 数据模型与配置持久化
+├── settings_module/        # 数据模型与配置持久化（secure.py：Key 加密）
 ├── utils/                  # 工具函数（日志/文件/图像）
 ├── resources/              # 资源文件（图标等）
 ├── samples/                # 生成示例与演示
@@ -146,7 +149,11 @@ configs/settings.json
 
 - ⚠️ **Agnes API Key 401 失效**：当前配置为测试 Key，AI 出图功能走 Pillow 兜底
 - 建议更新为有效 Key，或直接使用 OpenAI provider
-- Key 加密存储在本地，不提交 Git
+- Key 在 Windows 上用 DPAPI 加密后写入配置文件（`dpapi:` 前缀），只有同一 Windows 用户在同一台机器上才能解密；换机器或换账号后需要重新填写
+- 旧版本留下的明文 Key 会在首次启动时自动迁移为加密格式
+- 非 Windows 平台没有系统级加密，仍以明文保存，请注意文件权限
+- 「导出配置」不包含 Key；「导入配置」时保留本机已有的 Key
+- `configs/settings.json` 已加入 `.gitignore`，不会被提交
 
 ## 🎨 动画系统
 
@@ -174,7 +181,8 @@ configs/settings.json
 
 ```bash
 # 运行全套回归测试
-python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退，无需 Key）
+python tests/_test_core.py      # 核心逻辑离线单测（JSON容错/重试/资料截断/大纲规范化/出图回退/并发与取消/Key 加密/界面流程/设置页测试连接，无需 Key，20 项）
+python -m ruff check .          # 静态检查（配置见 ruff.toml，需 requirements-dev.txt）
 python tests/_test_layout.py    # 布局验证（12场景）
 python tests/_test_export.py    # 导出验证（5项）
 python tests/_verify_anim.py    # 动画XML合法性验证

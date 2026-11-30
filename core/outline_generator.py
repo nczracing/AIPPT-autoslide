@@ -29,6 +29,7 @@ class OutlineGenerator:
         style: str = "Business",
         references: str = "",
         context: str = "",
+        should_stop=None,
     ) -> Presentation:
         """生成演示文稿大纲
 
@@ -58,6 +59,12 @@ class OutlineGenerator:
         slides_data = [s for s in slides_data if isinstance(s, dict)]
         if not slides_data:
             raise ValueError("AI未返回有效的大纲内容")
+
+        # 页数多时首轮输出会触到 max_tokens 被截断：按批续写补齐缺失页
+        slides_data = self._complete_slides(
+            slides_data, topic, page_count, language, style, references, context,
+            should_stop=should_stop,
+        )
 
         # 构建Presentation对象
         theme = {
@@ -110,6 +117,54 @@ class OutlineGenerator:
         return presentation
 
     VALID_IMAGE_LAYOUTS = ("right", "left", "top", "bottom", "fullscreen")
+
+    # 续写补页：每批最多请求页数（保证单批输出不触顶）、最多补几轮、可容忍的缺页数
+    CONTINUATION_BATCH = 10
+    MAX_CONTINUATIONS = 6
+    SHORTFALL_TOLERANCE = 1  # 少 1 页视为模型的小偏差，不再续写（避免在"谢谢"页后多出一页）
+
+    def _complete_slides(self, slides_data, topic, page_count, language, style,
+                         references="", context="", should_stop=None):
+        """返回补齐后的页面数据列表；续写失败只记录日志，保留已有页面而不是整体失败。"""
+        slides_data = list(slides_data)
+        rounds = 0
+        while (page_count - len(slides_data) > self.SHORTFALL_TOLERANCE
+               and rounds < self.MAX_CONTINUATIONS):
+            if should_stop and should_stop():
+                logger.info("用户已取消，停止续写")  # 每轮都是可能长达数分钟的阻塞请求
+                break
+            rounds += 1
+            start = len(slides_data) + 1
+            remaining = page_count - len(slides_data)
+            # 剩余页数仅比一批多 1 页时合并成最后一批，否则会留下 1 页零头、整套缺结尾页
+            count = remaining if remaining <= self.CONTINUATION_BATCH + 1 else self.CONTINUATION_BATCH
+            titles = [self._as_text(s.get("title")) for s in slides_data]
+            logger.warning("AI 仅返回 %d/%d 页，续写第 %d-%d 页（第 %d 轮）",
+                           len(slides_data), page_count, start, start + count - 1, rounds)
+            prompt = self.prompt_builder.build_continuation_prompt(
+                topic, page_count, language, style, titles, start, count,
+                references=references, context=context,
+            )
+            try:
+                more = self.ai_client.generate_json(prompt, max_tokens=8192)
+            except Exception as e:
+                logger.warning("续写失败，保留已生成的 %d 页: %s", len(slides_data), e)
+                break
+            extra = more.get("slides", []) if isinstance(more, dict) else []
+            seen = {t for t in titles if t}
+            fresh = []
+            for s in extra if isinstance(extra, list) else []:
+                if not isinstance(s, dict):
+                    continue
+                title = self._as_text(s.get("title"))
+                if title and title in seen:
+                    continue  # 模型重复了已有页面
+                seen.add(title)
+                fresh.append(s)
+            if not fresh:
+                break
+            slides_data.extend(fresh[:count])
+        return slides_data
 
     @staticmethod
     def _as_text(value) -> str:

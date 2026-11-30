@@ -8,8 +8,38 @@ from PyQt6.QtWidgets import (
     QComboBox, QPushButton, QGroupBox, QFormLayout,
     QSlider, QSpinBox, QMessageBox, QFrame, QCheckBox
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from settings_module import get_settings
+
+# 文本模型供应商预设：(显示名, 配置值, 默认模型, 默认接口地址)；空串表示不自动填充
+AI_PROVIDERS = [
+    ('OpenAI', 'openai', 'gpt-4o', 'https://api.openai.com/v1'),
+    ('DeepSeek', 'deepseek', 'deepseek-chat', 'https://api.deepseek.com/v1'),
+    ('Azure OpenAI', 'azure', '', ''),
+    ('自定义 (OpenAI 兼容)', 'custom', '', ''),
+]
+
+# 正在运行的测试线程；对话框提前关闭时仍需保持引用，否则 QThread 被销毁会崩溃
+_RUNNING_TESTS: set = set()
+
+
+class _ConnectionTestThread(QThread):
+    """后台测试 API 连接，使用界面上的当前值（无需先保存），不重试以便快速反馈。"""
+    succeeded = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, ai_config: dict, parent=None):
+        super().__init__(parent)
+        self._ai_config = ai_config
+
+    def run(self):
+        try:
+            from core.ai_client import AIClient
+            client = AIClient(config=self._ai_config, max_retries=0, timeout=15.0)
+            resp = client.chat([{'role': 'user', 'content': 'Hi'}], max_tokens=10)
+            self.succeeded.emit(resp or '（空响应）')
+        except Exception as e:
+            self.failed.emit(str(e))
 
 
 class SettingsDialog(QDialog):
@@ -18,6 +48,7 @@ class SettingsDialog(QDialog):
         self.settings = get_settings()
         self.setWindowTitle('设置 - AutoSlide')
         self.setMinimumWidth(520)
+        self._test_thread = None
         self._loading = False  # 加载配置时抑制信号回填，避免覆盖已保存的自定义值
         self.init_ui()
 
@@ -31,7 +62,8 @@ class SettingsDialog(QDialog):
         ai_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
 
         self.provider_combo = QComboBox()
-        self.provider_combo.addItems(['OpenAI', 'Azure', 'DeepSeek', '自定义 (Custom)'])
+        self.provider_combo.addItems([p[0] for p in AI_PROVIDERS])
+        self.provider_combo.currentIndexChanged.connect(self.on_ai_provider_changed)
         ai_layout.addRow('接口供应商:', self.provider_combo)
 
         self.model_input = QLineEdit()
@@ -50,6 +82,8 @@ class SettingsDialog(QDialog):
         self.max_tokens_spin = QSpinBox()
         self.max_tokens_spin.setRange(256, 16384)
         self.max_tokens_spin.setValue(4096)
+        self.max_tokens_spin.setToolTip('普通对话请求的输出上限。生成 PPT 大纲固定使用 8192，'
+                                        '页数较多时会自动分批续写，不受此值影响。')
         ai_layout.addRow('最大 Token 数:', self.max_tokens_spin)
 
         temp_layout = QHBoxLayout()
@@ -97,7 +131,7 @@ class SettingsDialog(QDialog):
 
         self.image_api_key_input = QLineEdit()
         self.image_api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.image_api_key_input.setPlaceholderText('留空则复用上方 AI Key 或环境变量 AGNES_API_KEY')
+        self.image_api_key_input.setPlaceholderText('留空：与文本模型是同一服务时复用其 Key；否则需在此单独填写（不会把文本模型 Key 发给其他服务）')
         ppt_layout.addRow('图像 API 密钥 (API Key):', self.image_api_key_input)
 
         self.image_size_combo = QComboBox()
@@ -124,9 +158,9 @@ class SettingsDialog(QDialog):
         # === 按钮区域 ===
         btn_layout = QHBoxLayout()
 
-        test_btn = QPushButton('测试连接')
-        test_btn.clicked.connect(self.test_connection)
-        btn_layout.addWidget(test_btn)
+        self.test_btn = QPushButton('测试连接')
+        self.test_btn.clicked.connect(self.test_connection)
+        btn_layout.addWidget(self.test_btn)
 
         reset_btn = QPushButton('恢复默认')
         reset_btn.clicked.connect(self.reset_to_default)
@@ -148,6 +182,16 @@ class SettingsDialog(QDialog):
         self.load_settings()
         self.update_config_path_label()
 
+    def on_ai_provider_changed(self, idx):
+        """文本模型供应商切换时自动填充模型与接口地址（自定义/Azure 不覆盖已有内容）。"""
+        if self._loading or not (0 <= idx < len(AI_PROVIDERS)):
+            return
+        _, _, model, base = AI_PROVIDERS[idx]
+        if model:
+            self.model_input.setText(model)
+        if base:
+            self.base_url_input.setText(base)
+
     def on_image_provider_changed(self, idx):
         """图像服务切换时自动填充对应预设（model + base_url）。"""
         if self._loading:
@@ -168,6 +212,11 @@ class SettingsDialog(QDialog):
 
         self._loading = True
         try:
+            provider_values = [p[1] for p in AI_PROVIDERS]
+            provider = ai.get('provider', 'openai')
+            self.provider_combo.setCurrentIndex(
+                provider_values.index(provider) if provider in provider_values else len(AI_PROVIDERS) - 1
+            )
             self.model_input.setText(ai.get('model', 'gpt-4o'))
             self.base_url_input.setText(ai.get('base_url', 'https://api.openai.com/v1'))
             self.api_key_input.setText(ai.get('api_key', ''))
@@ -199,16 +248,21 @@ class SettingsDialog(QDialog):
         """更新配置路径显示"""
         self.config_path_label.setText(f'配置文件路径:\n{self.settings.get_config_path()}')
 
-    def save_settings(self):
-        """保存设置"""
-        ai_config = {
+    def _collect_ai_config(self) -> dict:
+        """读取界面上的 AI 配置（保存与测试连接共用）。"""
+        idx = max(0, self.provider_combo.currentIndex())
+        return {
+            'provider': AI_PROVIDERS[idx][1],
             'model': self.model_input.text().strip(),
             'base_url': self.base_url_input.text().strip(),
-            'api_key': self.api_key_input.text(),
+            'api_key': self.api_key_input.text().strip(),
             'max_tokens': self.max_tokens_spin.value(),
             'temperature': self.temp_slider.value() / 100,
         }
-        success = self.settings.save_ai_config(ai_config)
+
+    def save_settings(self):
+        """保存设置"""
+        success = self.settings.save_ai_config(self._collect_ai_config())
 
         provider_map = {0: 'agnes', 1: 'openai', 2: 'custom'}
         ppt_config = {
@@ -248,11 +302,39 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, '重置成功', '已恢复默认配置！')
 
     def test_connection(self):
-        """测试API连接"""
-        from core.ai_client import AIClient
+        """测试API连接：后台线程 + 使用界面当前值，不阻塞界面。"""
+        config = self._collect_ai_config()
+        if not config['api_key']:
+            QMessageBox.warning(self, '无法测试', '请先填写 API Key。')
+            return
+        self.test_btn.setEnabled(False)
+        self.test_btn.setText('测试中…')
+        thread = _ConnectionTestThread(config)
+        self._test_thread = thread
+        _RUNNING_TESTS.add(thread)
+        thread.succeeded.connect(self._on_test_ok)
+        thread.failed.connect(self._on_test_failed)
+        thread.finished.connect(lambda t=thread: self._on_test_finished(t))
+        thread.start()
+
+    def _on_test_finished(self, thread):
+        _RUNNING_TESTS.discard(thread)
+        thread.deleteLater()
+        if getattr(self, '_test_thread', None) is thread:
+            self._test_thread = None
+        self._reset_test_btn()
+
+    def _reset_test_btn(self):
         try:
-            client = AIClient()
-            resp = client.chat([{'role': 'user', 'content': 'Hi'}], max_tokens=10)
-            QMessageBox.information(self, '连接成功', f'API连接正常！\n\n响应摘要:\n{resp[:100]}')
-        except Exception as e:
-            QMessageBox.critical(self, '连接失败', f'API连接异常：\n{str(e)}')
+            self.test_btn.setEnabled(True)
+            self.test_btn.setText('测试连接')
+        except RuntimeError:
+            pass  # 对话框已销毁
+
+    def _on_test_ok(self, text: str):
+        if self.isVisible():
+            QMessageBox.information(self, '连接成功', f'API连接正常！\n\n响应摘要:\n{text[:100]}')
+
+    def _on_test_failed(self, msg: str):
+        if self.isVisible():
+            QMessageBox.critical(self, '连接失败', f'API连接异常：\n{msg}')

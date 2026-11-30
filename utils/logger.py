@@ -7,6 +7,34 @@ import sys
 from pathlib import Path
 from datetime import datetime
 
+# 第三方库在 DEBUG 级别会记录完整请求体（含用户上传的资料与提示词）和大量连接细节，
+# 既撑大日志又有隐私风险；统一压到 WARNING
+NOISY_LOGGERS = ("openai", "httpx", "httpcore", "urllib3", "PIL", "PyPDF2", "asyncio")
+
+
+def quiet_noisy_loggers(level: int = logging.WARNING) -> None:
+    for name in NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(level)
+
+
+def prune_old_logs(log_dir, keep: int = 20, pattern: str = "autoslide_*.log") -> int:
+    """只保留最新的 keep 个日志文件（每次启动都会新建一个），返回删除个数。
+
+    当前正在写入的日志是最新的，不会被删；删除失败（被占用/无权限）直接跳过。
+    """
+    try:
+        files = sorted(Path(log_dir).glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return 0
+    removed = 0
+    for old in files[max(0, keep):]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
 
 def setup_logger(name: str = "autoslide", log_file: str = None, log_dir: str = None) -> logging.Logger:
     """设置日志"""
@@ -26,7 +54,6 @@ def setup_logger(name: str = "autoslide", log_file: str = None, log_dir: str = N
             Path.cwd() / "logs",  # 当前工作目录
         ]
         # 如果是源码模式，也尝试从__file__推断
-        import sys
         if not getattr(sys, 'frozen', False):
             _possible_dirs.append(Path(__file__).parent.parent / "logs")
         log_path_obj = next((d for d in _possible_dirs if d.exists()), Path.cwd() / "logs")

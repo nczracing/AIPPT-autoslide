@@ -9,16 +9,47 @@ import platform
 from pathlib import Path
 from typing import Optional
 
+from . import secure
+
 
 class Settings:
     """应用设置管理器"""
+
+    # 需要加密落盘的密钥字段：{配置段: (字段名, ...)}
+    # 内存中始终是明文（调用方无感知），仅写文件时加密、读文件时解密。
+    SECRET_FIELDS = {"ai": ("api_key",), "ppt": ("image_api_key",)}
 
     def __init__(self):
         # 优先使用用户主目录下的配置，确保跨平台和重启后保留
         self.config_dir = self._get_config_dir()
         self.config_file = self.config_dir / "settings.json"
         self.config_dir.mkdir(parents=True, exist_ok=True)
+        self._plaintext_secrets_found = False
         self.settings = self._load()
+        # 旧版本留下的明文密钥：加载成功后立即重写为加密格式
+        if self._plaintext_secrets_found and secure.is_available():
+            self._save()
+
+    def _transform_secrets(self, data: dict, fn) -> dict:
+        """返回 data 的深拷贝，并对所有密钥字段应用 fn（加密/解密/清空）。"""
+        out = json.loads(json.dumps(data))
+        for section, fields in self.SECRET_FIELDS.items():
+            sec = out.get(section)
+            if isinstance(sec, dict):
+                for field in fields:
+                    if isinstance(sec.get(field), str):
+                        sec[field] = fn(sec[field])
+        return out
+
+    def _has_plaintext_secret(self, data: dict) -> bool:
+        for section, fields in self.SECRET_FIELDS.items():
+            sec = data.get(section)
+            if isinstance(sec, dict):
+                for field in fields:
+                    val = sec.get(field)
+                    if isinstance(val, str) and val and not secure.is_protected(val):
+                        return True
+        return False
 
     def _get_config_dir(self) -> Path:
         """获取配置目录，确保跨平台兼容"""
@@ -52,7 +83,8 @@ class Settings:
                     for key in default[section]:
                         if key not in loaded[section]:
                             loaded[section][key] = default[section][key]
-            return loaded
+            self._plaintext_secrets_found = self._has_plaintext_secret(loaded)
+            return self._transform_secrets(loaded, secure.unprotect)
         except Exception as e:
             print(f"Warning: Failed to load config from {self.config_file}: {e}")
             return default
@@ -78,7 +110,7 @@ class Settings:
                 "image_provider": "agnes",
                 "image_model": "agnes-image-2.1-flash",
                 "image_base_url": "https://apihub.agnes-ai.com/v1",
-                # 图像独立 API Key（留空则复用 ai.api_key，再兜底环境变量 AGNES_API_KEY）
+                # 图像独立 API Key（留空：仅当图像接口与文本模型同主机时复用 ai.api_key；Agnes 接口可用环境变量 AGNES_API_KEY）
                 "image_api_key": "",
                 "image_size": "1024x768",
             },
@@ -113,8 +145,9 @@ class Settings:
         try:
             self.config_file.parent.mkdir(parents=True, exist_ok=True)
             temp_file = self.config_file.with_suffix('.json.tmp')
+            to_write = self._transform_secrets(self.settings, secure.protect)
             with open(temp_file, "w", encoding="utf-8") as f:
-                json.dump(self.settings, f, indent=2, ensure_ascii=False)
+                json.dump(to_write, f, indent=2, ensure_ascii=False)
             temp_file.replace(self.config_file)
             return True
         except Exception as e:
@@ -122,10 +155,11 @@ class Settings:
             return False
 
     def export_config(self, output_path: str) -> bool:
-        """导出配置到指定文件"""
+        """导出配置到指定文件（不含 API Key，避免密钥随导出文件泄露）"""
         try:
+            data = self._transform_secrets(self.settings, lambda _v: "")
             with open(output_path, "w", encoding="utf-8") as f:
-                json.dump(self.settings, f, indent=2, ensure_ascii=False)
+                json.dump(data, f, indent=2, ensure_ascii=False)
             return True
         except Exception as e:
             print(f"Error exporting config: {e}")
@@ -138,6 +172,16 @@ class Settings:
                 imported = json.load(f)
             # 验证基本结构
             if "ai" in imported and "ppt" in imported:
+                old = self.settings
+                # 导入文件里的密钥可能是明文（旧版导出）、加密串或空，统一还原为明文
+                imported = self._transform_secrets(imported, secure.unprotect)
+                # 导入文件不含密钥时，保留本机已有的密钥
+                for section, fields in self.SECRET_FIELDS.items():
+                    for field in fields:
+                        if not imported.get(section, {}).get(field):
+                            kept = old.get(section, {}).get(field, "")
+                            if kept:
+                                imported.setdefault(section, {})[field] = kept
                 self.settings = imported
                 return self._save()
             return False

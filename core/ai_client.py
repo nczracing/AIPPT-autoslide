@@ -19,14 +19,32 @@ logger = logging.getLogger("autoslide")
 class AIClient:
     """AI客户端封装"""
 
-    def __init__(self):
+    # 整套大纲是一次非流式请求（max_tokens 最高 8192），服务端生成完成前不返回任何字节，
+    # 读超时过短（旧值 30s）会让页数较多的 PPT 反复超时失败
+    DEFAULT_TIMEOUT = 120.0
+
+    def __init__(self, config: Optional[dict] = None, max_retries: Optional[int] = None,
+                 timeout: float = DEFAULT_TIMEOUT):
+        """
+        config:      覆盖已保存的 AI 配置（如设置页"测试连接"用界面上尚未保存的值）。
+        max_retries: 覆盖默认重试次数；测试连接传 0，避免界面等待过久。
+        """
         self.settings = get_settings()
+        self._override = dict(config) if config else None
+        self._timeout = timeout
+        if max_retries is not None:
+            self.MAX_RETRIES = max_retries
         self.client: Optional[OpenAI] = None
         self._connect()
 
+    def _config(self) -> dict:
+        """当前生效的 AI 配置：显式覆盖优先，其余项取已保存值。"""
+        base = self.settings.get_ai_config()
+        return {**base, **self._override} if self._override else base
+
     def _connect(self):
         """连接到AI服务"""
-        config = self.settings.get_ai_config()
+        config = self._config()
         provider = config.get("provider", "openai")
         api_key = config.get("api_key", "")
         base_url = config.get("base_url", "")
@@ -36,7 +54,7 @@ class AIClient:
 
         try:
             # 直接传 float 总超时（秒），避免显式依赖 httpx（不同环境可能是 httpx2）
-            timeout = 30.0
+            timeout = self._timeout
 
             if provider == "openai":
                 self.client = OpenAI(
@@ -60,7 +78,7 @@ class AIClient:
                     timeout=timeout,
                 )
         except Exception as e:
-            raise ConnectionError(f"连接AI服务失败: {e}")
+            raise ConnectionError(f"连接AI服务失败: {e}") from e
 
     def chat(
         self,
@@ -75,7 +93,7 @@ class AIClient:
         if not self.client:
             self._connect()
 
-        config = self.settings.get_ai_config()
+        config = self._config()
         model = model or config.get("model", "gpt-4o")
         temperature = temperature if temperature is not None else config.get("temperature", 0.7)
         max_tokens = max_tokens or config.get("max_tokens", 4096)
@@ -87,7 +105,7 @@ class AIClient:
                 lambda: self._chat(messages, model, temperature, max_tokens, response_format)
             )
         except Exception as e:
-            raise RuntimeError(f"AI调用失败: {e}")
+            raise RuntimeError(f"AI调用失败: {e}") from e
 
     # 可重试的临时性故障：限流/超时/连接中断/服务端 5xx；401/400 等确定性错误不重试
     MAX_RETRIES = 2
@@ -181,8 +199,20 @@ class AIClient:
                 return self._extract_json(response)
             except Exception as e:
                 last_error = e
-                # 若 JSON mode 报错则回退普通模式再试；若普通模式也失败则抛出
+                # 仅"模型不支持 JSON mode / 返回内容无法解析"值得回退普通模式；
+                # 鉴权失败、模型不存在、已重试仍超时/限流等换模式也不会好，直接抛出避免白等一轮
+                if self._is_fatal(e):
+                    break
         raise RuntimeError(f"JSON生成失败: {last_error}")
+
+    @classmethod
+    def _is_fatal(cls, exc: Exception) -> bool:
+        """换请求模式重试也无意义的错误（chat() 会把原异常包在 __cause__ 里）。"""
+        cause = exc.__cause__ or exc
+        status = getattr(cause, "status_code", None)
+        if isinstance(status, int) and status in (401, 403, 404):
+            return True
+        return cls._is_retryable(cause)  # 临时性故障已在 _with_retry 中耗尽重试
 
     def _extract_json(self, text: str) -> dict:
         """从响应中提取JSON（多层容错，兼容LLM生成的坏JSON）"""
@@ -207,8 +237,11 @@ class AIClient:
             if end > start:
                 text = text[start : end + 1]
 
-        # 3. 逐层尝试解析
+        # 3. 逐层尝试解析（最后一层：输出被 max_tokens 截断时，保留已完整的部分）
         candidates = [text, self._repair_json(text)]
+        recovered = self._recover_truncated_json(text)
+        if recovered:
+            candidates += [recovered, self._repair_json(recovered)]
 
         for cand in candidates:
             if not cand:
@@ -234,6 +267,43 @@ class AIClient:
                 pass
 
         raise ValueError(f"无法解析AI返回的JSON: {original[:300]}...")
+
+    @staticmethod
+    def _recover_truncated_json(text: str) -> str:
+        """输出被 max_tokens 截断时的恢复：保留最后一个"完整的最外层元素"，补齐括号。
+
+        页数较多时整套大纲可能超出输出上限，JSON 在某页中间被截断；与其整体失败，
+        不如保留已完整的页（缺页由上层续写补齐）。无法恢复返回空串。
+        """
+        stack = []          # 当前未闭合的 { [
+        in_string = False
+        escape = False
+        best = None         # (剩余栈深度, 位置, 栈快照)：栈最浅的最后一个闭合点
+        for i, ch in enumerate(text):
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]":
+                if not stack:
+                    return ""
+                stack.pop()
+                if best is None or len(stack) <= best[0]:
+                    best = (len(stack), i, list(stack))
+        if best is None or not best[2]:
+            return ""  # 没有闭合点，或本来就是完整 JSON（无需补齐）
+        _, pos, open_stack = best
+        head = text[: pos + 1].rstrip().rstrip(",")
+        closers = "".join("}" if o == "{" else "]" for o in reversed(open_stack))
+        return head + closers
 
     def _repair_json(self, text: str) -> str:
         """修复LLM生成坏JSON的常见问题：注释、尾逗号、缺失逗号"""
